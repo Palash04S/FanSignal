@@ -95,8 +95,8 @@ export function snapshot(catalog, profile, weights) {
   const matches = structuredClone(catalog.matches).map(toApiMatch);
   const byId = new Map(matches.map((m) => [m.id, m]));
   const step = profile.replay;
-  const played = replayEvents(catalog).filter((e) => e.replayStep <= step);
-  const base = catalog.events.filter((e) => !e.replayStep).map(toApiEvent);
+  const played = replayEvents(catalog).filter((e) => e.replayStep <= step && byId.has(e.match));
+  const base = catalog.events.filter((e) => !e.replayStep && byId.has(e.match)).map(toApiEvent);
 
   // Each replayed event pushes earlier events two minutes into the past.
   for (const e of base) e.offset += 2 * step;

@@ -5,6 +5,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "../src/app.js";
 import { seedDatabase } from "../src/seed/seed.js";
+import { snapshot } from "../src/services/snapshot.js";
 import {
   DEFAULT_GEMINI_MODEL,
   chooseProvider,
@@ -24,6 +25,32 @@ test("available Gemini key is used when the preferred provider key is missing", 
   assert.equal(chooseProvider({
     provider: "openai", openaiKey: "", geminiKey: "test-key",
   }), "gemini");
+});
+
+test("snapshots omit stale events whose matches are no longer present", () => {
+  const event = (id, match, replayStep = 0) => ({
+    id, match, clock: "1", offset: 0, title: id, body: "", why: "",
+    kind: "Goal", player: null, severity: 80, impact: 80, replayStep,
+  });
+  const result = snapshot({
+    matches: [{
+      id: "current-match", sport: "Cricket", league: "Test", region: "India",
+      teams: [], teamCodes: [], scores: [], status: "Live", clock: "1",
+      venue: "", day: 0,
+    }],
+    events: [
+      event("current-event", "current-match"),
+      event("stale-event", "removed-match"),
+      event("stale-replay-event", "removed-match", 1),
+    ],
+    teams: [],
+  }, {
+    replay: 1, sports: [], teams: [], countries: [], matches: [], players: [],
+  }, {
+    severity: 0.35, impact: 0.3, relevance: 0.2, recency: 0.15,
+  });
+
+  assert.deepEqual(result.events.map((item) => item.id), ["current-event"]);
 });
 
 test("Gemini discovers and retries a key-available model after a model 404", async () => {
