@@ -2,7 +2,43 @@
 
 **Never miss what matters. Explore what could have been.**
 
-FanSignal is a multi-sport match centre for football, cricket and Formula 1. It ranks the moments that matter (Smart Signals), explains why they matter, catches you up on what you missed, and lets you explore alternative outcomes in the What If Lab.
+FanSignal is a multi-sport match companion for football, cricket and Formula 1. It helps fans focus on the moments that shape a match, understand why those moments matter, catch up after stepping away, and explore alternative outcomes.
+
+## The fan problem
+
+Following sport can mean jumping between scoreboards, timelines, statistics and commentary. Important moments get buried in a stream of updates, and a fan who joins late has to piece together what happened. Even when a key event is easy to spot, its impact on the match is not always clear.
+
+## The FanSignal solution
+
+FanSignal brings those tasks into one match centre:
+
+- **Smart Signals** rank important events using their severity, match impact, relevance to the fan and recency.
+- **Why It Matters** explains an event in context using the available match facts.
+- **Catch Me Up** summarizes important events since the fan last viewed a match, or across the match.
+- **What If Lab** simulates supported alternative outcomes without changing the real match or score.
+- **Match Assistant** answers match-specific questions using retrieved match context.
+- **Personalized discovery** uses favourite sports, teams, players, regions and followed matches to prioritize relevant matches and signals.
+
+## What makes FanSignal different
+
+FanSignal is designed around **signal, context and exploration**, rather than simply showing another live score. It combines personalized event ranking, factual explanations, missed-moment recaps and transparent hypothetical simulations in one experience. Its intelligence is designed to be useful without pretending to know more than the data supports: rankings and simulations are calculated by the application, AI explanations are grounded in structured facts and validated, and rule-based explanations remain available when an AI provider is not configured or a response cannot be used.
+
+## Who it is for
+
+FanSignal is for fans who follow one or more sports and want a faster way to understand a match: live viewers who need the key moments, people returning after missing part of the action, and curious fans who want to explore how a different event might have changed the outcome.
+
+## Product experience
+
+1. **Find a match:** browse the multi-sport dashboard and prioritize matches based on your interests.
+2. **Follow the story:** review the scorecard, event timeline and ranked Smart Signals.
+3. **Understand the moment:** open an event for its factual context and, when configured, an AI-assisted explanation.
+4. **Catch up:** view the important moments released since your last visit or recap the match.
+5. **Explore a counterfactual:** choose a supported What If scenario and review the calculated hypothetical result separately from the actual match.
+6. **Make it yours:** sign in, set favourite sports, teams, players and regions, and follow matches across devices.
+
+The bundled matchday is **fictional demo data**. Scores and player statistics are illustrative and labelled as such. Live provider-backed data is kept separate from demo records; availability depends on provider coverage and configured credentials.
+
+## At a glance
 
 | Part | Folder | Stack |
 | --- | --- | --- |
@@ -10,7 +46,14 @@ FanSignal is a multi-sport match centre for football, cricket and Formula 1. It 
 | Backend | `server/` | Node.js, Express 5, official MongoDB Node.js driver |
 | Database | MongoDB (Atlas or local) | 15 collections with indexes, including TTL indexes |
 
-The bundled matchday is **fictional demo data**. Scores and player statistics are illustrative, and the app labels them as such. FanSignal accounts use email and password; preferences and saved matches are linked to the account and remain available after signing in on another device.
+## Documentation map
+
+- [Quick start](#1-prerequisites): requirements, MongoDB, configuration and run commands.
+- [Try the product](#6-try-the-demo-journey): walkthrough of the main fan experience.
+- [AI and data behavior](#how-the-ai-explanation-stays-grounded): grounding, validation and fallbacks.
+- [Configuration](#7-configuration-serverenv): AI providers, sports data providers and runtime settings.
+- [Architecture and API](#8-data-model-mongodb): persistence, intelligence pipeline and endpoints.
+- [Tests](#11-tests), [deployment](#12-deployment) and [project structure](#13-project-structure).
 
 ---
 
@@ -257,7 +300,7 @@ MONGODB_URI_TEST="mongodb://127.0.0.1:27017" npm test
 
 This drops and recreates a separate database named `fansignal_test`. It never touches `fansignal`.
 
-## 11. Deployment
+## 12. Deployment
 
 Deploy as **one web service** that serves both the API and the built frontend. The frontend calls `/api/…` on its own origin and uses a same-site cookie, so this is the simplest setup that works without changes.
 
@@ -270,7 +313,7 @@ Example on **Render** (Web Service):
 
 Hosting the frontend separately, for example on Vercel, would need frontend changes: an API base URL, `credentials: "include"` and a `SameSite=None; Secure` cookie.
 
-## 12. Project structure
+## 13. Project structure
 
 ```
 fansignal/
@@ -295,6 +338,6 @@ fansignal/
     └── test/                 # node:test suite + in-memory test repository
 ```
 
-## 13. Visual assets
+## 14. Visual assets
 
 The football stadium and cricket photographs are hosted by Unsplash under image identifiers `photo-1522778119026-d647f0596c20` and `photo-1540747913346-19e32dc3e97e`. Club crests and the Premier League mark are supplied by ESPN's public team and league image CDN and the official IPL documents CDN, and belong to their respective owners. Fonts are distributed by Fontsource. The circuit illustration "Yas Marina 2021" by DarthKrilasar2 is shown cropped with a colour overlay: [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Yas_Marina_2021.jpg) · [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
