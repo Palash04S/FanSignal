@@ -214,19 +214,32 @@ export function Dashboard() {
     [status, setStatus] = useState("All"),
     [day, setDay] = useState(0),
     [following, setFollowing] = useState(false);
+  const personalScore = (m: Match) => {
+    let score = 0;
+    if (d.profile.matches.includes(m.id)) score += 1000;
+    if (m.teams.some((team) => d.profile.teams.includes(team.name))) score += 300;
+    if (d.events.some((event) => event.match === m.id && event.player && d.profile.players.includes(event.player))) score += 200;
+    if (d.profile.countries.includes(m.region)) score += 100;
+    if (d.profile.sports.includes(m.sport)) score += 25;
+    return score;
+  };
   const matches = d.matches.filter(
     (m) =>
       m.day === day &&
       (sport === "All sports" || m.sport === sport) &&
       (status === "All" || m.status === status) &&
       (!following || d.profile.matches.includes(m.id)),
-  );
+  ).sort((a, b) => personalScore(b) - personalScore(a) || Number(b.status === "Live") - Number(a.status === "Live"));
   const groups = [...new Set(matches.map((m) => m.league))];
   const today = new Date();
   const activeDate = new Date(today);
   activeDate.setDate(today.getDate() + day);
   const spotlight = [...d.matches]
-    .sort((a, b) => (a.status === "Live" ? -1 : b.status === "Live" ? 1 : a.status === "Upcoming" ? -1 : 1))
+    .sort((a, b) =>
+      personalScore(b) - personalScore(a) ||
+      Number(b.status === "Live") - Number(a.status === "Live") ||
+      Number(a.status === "Upcoming") - Number(b.status === "Upcoming"),
+    )
     .slice(0, 3);
   const signals = [...d.events].sort((a, b) => a.offset - b.offset).slice(0, 3);
   return (

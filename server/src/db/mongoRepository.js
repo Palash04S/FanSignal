@@ -3,6 +3,8 @@ import { MongoClient } from "mongodb";
 /** Collection names, in one place. */
 export const C = {
   users: "users",
+  accounts: "user_accounts",
+  sessions: "user_sessions",
   teams: "teams",
   matches: "matches",
   players: "players",
@@ -18,6 +20,8 @@ export const C = {
 };
 
 const INDEXES = {
+  [C.accounts]: [{ key: { email: 1 }, unique: true }],
+  [C.sessions]: [{ key: { expires_at: 1 }, expireAfterSeconds: 0 }],
   [C.teams]: [{ key: { sport: 1, order: 1 } }],
   [C.matches]: [
     { key: { provider_match_id: 1, sport: 1 }, unique: true },
@@ -335,6 +339,38 @@ export class MongoRepository {
 
   async getUser(userId) {
     return this.col(C.users).findOne({ _id: userId });
+  }
+
+  async createAccount({ userId, email, passwordHash }) {
+    await this.col(C.accounts).insertOne({
+      _id: userId, user_id: userId, email, password_hash: passwordHash, created_at: new Date(),
+    });
+  }
+
+  findAccountByEmail(email) {
+    return this.col(C.accounts).findOne({ email });
+  }
+
+  findAccountByUserId(userId) {
+    return this.col(C.accounts).findOne({ user_id: userId });
+  }
+
+  deleteAccount(userId) {
+    return this.col(C.accounts).deleteOne({ user_id: userId });
+  }
+
+  async createAuthSession({ tokenHash, userId, expiresAt }) {
+    await this.col(C.sessions).insertOne({
+      _id: tokenHash, user_id: userId, expires_at: expiresAt, created_at: new Date(),
+    });
+  }
+
+  findAuthSession(tokenHash) {
+    return this.col(C.sessions).findOne({ _id: tokenHash, expires_at: { $gt: new Date() } });
+  }
+
+  deleteAuthSession(tokenHash) {
+    return this.col(C.sessions).deleteOne({ _id: tokenHash });
   }
 
   async updateUser(userId, fields) {

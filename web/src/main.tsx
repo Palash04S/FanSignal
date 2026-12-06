@@ -34,6 +34,7 @@ import {
   teamUrl,
 } from "./model";
 import { Dashboard } from "./Dashboard";
+import { AuthPage, PreferencesModal } from "./Auth";
 import {
   Signals,
   MatchPage,
@@ -170,6 +171,8 @@ function App() {
     [search, ss] = useState(false),
     [toast, nt] = useState("");
   const [playing, setPlaying] = useState(false);
+  const [authState, setAuthState] = useState<"loading" | "signed-out" | "signed-in">("loading");
+  const [accountEmail, setAccountEmail] = useState("");
   const location = useLocation(),
     navigate = useNavigate();
   const refresh = useCallback(async () => {
@@ -177,7 +180,25 @@ function App() {
     se("");
   }, []);
   useEffect(() => {
-    refresh().catch((e) => se(e.message));
+    let active = true;
+    api<{ authenticated: boolean; email?: string }>("auth/me")
+      .then((session) => {
+        if (!active) return;
+        if (!session.authenticated) {
+          setAuthState("signed-out");
+          return;
+        }
+        setAccountEmail(session.email || "");
+        setAuthState("signed-in");
+        refresh().catch((e) => se(e.message));
+      })
+      .catch((e) => {
+        if (active) {
+          se(e.message);
+          setAuthState("signed-out");
+        }
+      });
+    return () => { active = false; };
   }, [refresh]);
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
@@ -230,6 +251,28 @@ function App() {
       throw e;
     }
   };
+  const onAuthenticated = async (email: string) => {
+    setAccountEmail(email);
+    setAuthState("signed-in");
+    try {
+      await refresh();
+    } catch (e) {
+      se((e as Error).message);
+    }
+  };
+  const signOut = async () => {
+    await api("auth/logout", "POST", {});
+    set(null);
+    setAccountEmail("");
+    setAuthState("signed-out");
+    navigate("/", { replace: true });
+  };
+  if (authState === "loading") {
+    return <main><div className="empty"><Radio /><h2>Loading your account…</h2></div></main>;
+  }
+  if (authState === "signed-out") {
+    return <AuthPage onAuthenticated={onAuthenticated} />;
+  }
   return (
     <>
       <header>
@@ -272,7 +315,7 @@ function App() {
       </header>
       {d ? (
         <Ctx.Provider
-          value={{ d, refresh, save, notice: nt, playing, setPlaying }}
+          value={{ d, refresh, save, accountEmail, signOut, notice: nt, playing, setPlaying }}
         >
           <main>
             <Routes>
@@ -299,6 +342,7 @@ function App() {
             <Link to="/settings">Feed settings</Link>
           </footer>
           {search && <SearchBox d={d} close={() => ss(false)} />}
+          {!d.profile.preferencesComplete && <PreferencesModal />}
         </Ctx.Provider>
       ) : (
         <main>

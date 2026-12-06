@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { hashSessionToken } from "../services/auth.js";
 import { HttpError } from "../services/providers.js";
 
 const COOKIE = "fs_guest";
+const SESSION_COOKIE = "fs_session";
 const YEAR_SECONDS = 31536000;
 
 function readCookie(header, name) {
@@ -12,18 +14,16 @@ function readCookie(header, name) {
   return "";
 }
 
-/**
- * Guest sessions: each browser gets a random 32-character id in an HttpOnly
- * cookie. The id is the user's _id in MongoDB. Nothing is written to the
- * database until the guest saves something.
- */
+/** Assign a stable pre-auth id so onboarding preferences can become the account profile. */
 export function guestSession(req, res, next) {
   const token = readCookie(req.headers.cookie, COOKIE);
   const valid = /^[0-9a-f]{32}$/.test(token);
-  req.userId = valid ? token : randomUUID().replaceAll("-", "");
+  req.guestId = valid ? token : randomUUID().replaceAll("-", "");
+  req.userId = req.guestId;
+  req.isAuthenticated = false;
   if (!valid) {
     const parts = [
-      `${COOKIE}=${req.userId}`,
+      `${COOKIE}=${req.guestId}`,
       "Path=/",
       "HttpOnly",
       "SameSite=Lax",
@@ -32,6 +32,44 @@ export function guestSession(req, res, next) {
     if (req.secure) parts.push("Secure");
     res.append("Set-Cookie", parts.join("; "));
   }
+  next();
+}
+
+export function accountSession(repo) {
+  return async (req, res, next) => {
+    const token = readCookie(req.headers.cookie, SESSION_COOKIE);
+    if (!/^[0-9a-f]{64}$/i.test(token)) return next();
+    const session = await repo.findAuthSession(hashSessionToken(token));
+    if (!session) return next();
+    const account = await repo.findAccountByUserId(session.user_id);
+    if (!account) return next();
+    req.userId = session.user_id;
+    req.accountEmail = account.email;
+    req.isAuthenticated = true;
+    next();
+  };
+}
+
+export function setAccountCookie(req, res, token, maxAge) {
+  const parts = [
+    `${SESSION_COOKIE}=${token}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${maxAge}`,
+  ];
+  if (req.secure) parts.push("Secure");
+  res.append("Set-Cookie", parts.join("; "));
+}
+
+export function clearAccountCookie(req, res) {
+  const parts = [`${SESSION_COOKIE}=`, "Path=/", "HttpOnly", "SameSite=Lax", "Max-Age=0"];
+  if (req.secure) parts.push("Secure");
+  res.append("Set-Cookie", parts.join("; "));
+}
+
+export function requireAccount(req, res, next) {
+  if (!req.isAuthenticated) return next(new HttpError(401, "Please sign in to continue."));
   next();
 }
 

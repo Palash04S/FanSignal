@@ -52,7 +52,7 @@ export type Player = {
   sport: string;
   team: Team;
   role: string;
-  stats: Record<string, number>;
+  stats: Record<string, number | string>;
   form: number[];
   image?: string | null;
   partial?: boolean;
@@ -67,6 +67,7 @@ export type Scenario = {
   delta: number;
   unit: string;
   analysis: string;
+  analysisSource?: string;
   limit: string;
   after?: number;
 };
@@ -74,6 +75,8 @@ export type Profile = {
   name: string;
   sports: string[];
   teams: string[];
+  countries: string[];
+  preferencesComplete: boolean;
   matches: string[];
   players: string[];
   replay: number;
@@ -118,6 +121,8 @@ export const Ctx = createContext<{
   d: Data;
   refresh: () => Promise<void>;
   save: (p: Partial<Profile>) => Promise<void>;
+  accountEmail: string;
+  signOut: () => Promise<void>;
   notice: (s: string) => void;
   playing: boolean;
   setPlaying: (v: boolean) => void;

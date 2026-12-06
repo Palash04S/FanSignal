@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import express from "express";
 import { createApiRouter } from "./routes/api.js";
-import { guestSession, apiHeaders, notFound, errorHandler } from "./middleware/http.js";
+import { guestSession, accountSession, apiHeaders, notFound, errorHandler } from "./middleware/http.js";
 
 /**
  * Build the Express app. `repo` is the data layer (MongoRepository in
@@ -13,6 +13,7 @@ export function createApp({ repo, config, aiCall } = {}) {
   if (config.trustProxy) app.set("trust proxy", 1);
 
   app.use("/api", apiHeaders, express.json({ limit: "16kb" }), guestSession);
+  app.use("/api", accountSession(repo));
   app.use("/api", createApiRouter({ repo, config, aiCall }));
   app.use("/api", notFound);
 

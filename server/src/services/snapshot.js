@@ -32,6 +32,7 @@ export function relevance(event, match, profile, teamsByCode) {
     65 +
       12 * profile.matches.includes(match.id) +
       10 * profile.sports.includes(match.sport) +
+      8 * (profile.countries || []).includes(match.region) +
       10 * (event.player !== null && profile.players.includes(event.player)) +
       10 * favouriteTeam,
   );
@@ -133,8 +134,10 @@ export function apiPlayers(catalog) {
         sport: t.sport, competition: t.competition,
       },
       role: p.role,
-      stats: p.stats,
-      form: p.form,
+      stats: Object.fromEntries(
+        Object.entries(p.stats || {}).filter(([, value]) => value !== null && value !== undefined && value !== ""),
+      ),
+      form: p.form || [],
       image: p.image || null,
       partial: p.partial || false,
     };

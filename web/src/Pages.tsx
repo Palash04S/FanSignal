@@ -23,6 +23,7 @@ import {
   GitCompareArrows,
   Database,
   RotateCcw,
+  LogOut,
 } from "lucide-react";
 
 import {
@@ -472,6 +473,9 @@ function LabLive({ matches, initialId }: { matches: Match[]; initialId?: string 
         <div><small>Away win</small><strong>{result.probabilities.away}%</strong></div>
       </div>
       <p>Expected remaining goals: home {result.expectedRemainingGoals.home}, away {result.expectedRemainingGoals.away}.</p>
+      <h3>Scenario analysis</h3>
+      <p>{result.analysis}</p>
+      <small>{result.analysisSource}</small>
       <small>Experimental simulation · not a guaranteed prediction</small>
     </section>}
   </>;
@@ -586,6 +590,7 @@ export function Lab() {
             </div>
           </div>
           <p>{result.analysis}</p>
+          <small>{result.analysisSource}</small>
           <small>
             Alternative scenario · The original match scorecard is preserved.
           </small>
@@ -856,7 +861,13 @@ export function Players({ showTeams = false }: { showTeams?: boolean }) {
             Show more {noun} <ChevronDown size={14} />
           </button>
         )}
-        {!count && <Empty text={"No matching " + noun + "."} />}
+        {!count && !showTeams && d.mode === "Live" ? (
+          <div className="empty">
+            <Radio size={23} />
+            <p>No live player profiles have been loaded yet. Open a team page to load its available provider squad.</p>
+            <Link className="secondary" to="/players/teams">Browse teams <ArrowRight size={15} /></Link>
+          </div>
+        ) : !count ? <Empty text={"No matching " + noun + "."} /> : null}
       </section>
     </>
   );
@@ -866,14 +877,27 @@ export function TeamPage() {
   const { d, refresh } = useData(),
     toggle = useToggle(),
     { code } = useParams();
+  const [squadLoading, setSquadLoading] = useState(false);
+  const [squadError, setSquadError] = useState("");
   const team = d.teams.find(
     (t) => t.short.toLowerCase() === code?.toLowerCase(),
   );
+  async function loadSquad() {
+    if (!team) return;
+    setSquadLoading(true);
+    setSquadError("");
+    try {
+      await api("teams/" + encodeURIComponent(team.short) + "/squad");
+      await refresh();
+    } catch (e) {
+      setSquadError((e as Error).message);
+    } finally {
+      setSquadLoading(false);
+    }
+  }
   useEffect(() => {
     if (team && d.mode === "Live") {
-      api("teams/" + encodeURIComponent(team.short) + "/squad")
-        .then(() => refresh().catch(() => {}))
-        .catch(() => {});
+      loadSquad();
     }
   }, [team?.short, d.mode]);
   if (!team) return <Missing />;
@@ -907,9 +931,20 @@ export function TeamPage() {
             </div>
             <Crest team={team} size={47} />
           </div>
-          {squad.map((p) => (
-            <PlayerRow key={p.id} p={p} />
-          ))}
+          {squad.map((p) => <PlayerRow key={p.id} p={p} />)}
+          {!squad.length && d.mode === "Live" && (
+            <div className="inset">
+              <p>
+                {squadLoading
+                  ? "Loading the provider squad…"
+                  : squadError || "No player roster has been loaded for this team yet."}
+              </p>
+              {!squadLoading && (
+                <button className="secondary" onClick={loadSquad}>Load squad</button>
+              )}
+            </div>
+          )}
+          {!squad.length && d.mode === "Demo" && <p>No roster entries are available for this demo team.</p>}
         </section>
         <aside className="stack">
           <button
@@ -957,6 +992,8 @@ export function PlayerPage() {
   const fav = d.profile.players.includes(p.id);
   const events = d.events.filter((e) => e.player === id);
   const fixtures = d.matches.filter((m) => m.teamCodes.includes(p.team.short));
+  const stats = Object.entries(p.stats || {});
+  const form = p.form || [];
   return (
     <>
       <Head
@@ -969,34 +1006,40 @@ export function PlayerPage() {
         <div className="panel block">
           <div className="row-between">
             <h2>Player performance</h2>
-            <Crest team={p.team} size={36} />
+            {p.image && /^https?:\/\//.test(p.image)
+              ? <img className="player-portrait" src={p.image} alt={p.name} loading="lazy" referrerPolicy="no-referrer" />
+              : <Crest team={p.team} size={36} />}
           </div>
           <small>{d.mode === "Live" ? (p.partial ? "Partial provider profile · statistics may be incomplete" : "Provider performance") : "Latest demo performance"}</small>
           <div className="stat-grid">
-            {Object.entries(p.stats).map(([k, v]) => (
+            {stats.map(([k, v]) => (
               <div key={k}>
                 <strong>{v}</strong>
                 <small>{k}</small>
               </div>
             ))}
+            {!stats.length && <p className="auth-note">{d.mode === "Live" ? "No verified statistics are available in the current provider feed." : "No match statistics are available for this player."}</p>}
           </div>
           <h3>Recent form</h3>
-          <p>Demo performance rating · last five appearances</p>
-          <div className="chart">
-            <Suspense fallback={<p>Loading chart…</p>}>
-              <FormChart form={p.form} />
-            </Suspense>
-          </div>
-          <div className="inset">
-            <span className="micro">PLAYER INSIGHT</span>
-            <p>
-              {p.name} registered {Object.values(p.stats)[0]}{" "}
-              {Object.keys(p.stats)[0].toLowerCase() === "position"
-                ? "as the recorded position"
-                : Object.keys(p.stats)[0].toLowerCase()}{" "}
-              in this demo. The latest form rating is {p.form[4]} out of 10.
-            </p>
-          </div>
+          {form.length ? (
+            <>
+              <p>{d.mode === "Demo" ? "Illustrative rating · last five appearances" : "Provider ratings when available"}</p>
+              <div className="chart">
+                <Suspense fallback={<p>Loading chart…</p>}>
+                  <FormChart form={form} />
+                </Suspense>
+              </div>
+              {stats.length > 0 && (
+                <div className="inset">
+                  <span className="micro">PLAYER SNAPSHOT</span>
+                  <p>
+                    {p.name} recorded {stats[0][1]} {stats[0][0].toLowerCase()}.
+                    The latest form rating is {form[form.length - 1]} out of 10.
+                  </p>
+                </div>
+              )}
+            </>
+          ) : <p>Recent form is not available from the current provider feed yet.</p>}
         </div>
         <aside className="stack">
           <Link className="recap-link" to={teamUrl(p.team)}>
@@ -1039,10 +1082,23 @@ export function PlayerPage() {
 export function Compare() {
   const { d } = useData(),
     { id } = useParams();
-  const [a, sa] = useState(d.players.find((p) => p.id === id) || d.players[0]);
-  const options = d.players.filter((p) => p.sport === a.sport && p.id !== a.id);
-  const [bid, sb] = useState(options[0].id);
+  const [aid, sa] = useState(id || d.players[0]?.id || "");
+  const a = d.players.find((p) => p.id === aid) || d.players.find((p) => p.id === id) || d.players[0];
+  const options = a ? d.players.filter((p) => p.sport === a.sport && p.id !== a.id) : [];
+  const [bid, sb] = useState("");
   const b = options.find((p) => p.id === bid) || options[0];
+  if (!a || !b) {
+    return (
+      <>
+        <Head title="Compare players" sub="Compare compatible player statistics when available." to="/players" back="Players" />
+        <section className="panel block">
+          <Empty text="Player comparison is unavailable until at least two compatible player profiles are loaded." />
+          <Link className="secondary" to="/players/teams">Browse teams <ArrowRight size={15} /></Link>
+        </section>
+      </>
+    );
+  }
+  const metricKeys = [...new Set([...Object.keys(a.stats || {}), ...Object.keys(b.stats || {})])];
   return (
     <>
       <Head
@@ -1058,7 +1114,7 @@ export function Compare() {
             <select
               value={a.id}
               onChange={(e) =>
-                sa(d.players.find((p) => p.id === e.target.value)!)
+                sa(e.target.value)
               }
             >
               {d.players.map((p) => (
@@ -1084,26 +1140,27 @@ export function Compare() {
           <b>Match statistics</b>
           <Crest team={b.team} size={44} />
         </div>
-        {Object.entries(a.stats).map(([k, v]) => (
+        {metricKeys.map((k) => (
           <div className="compare-line" key={k}>
-            <strong>{v}</strong>
+            <strong>{a.stats[k] ?? "—"}</strong>
             {k}
-            <strong>{b.stats[k]}</strong>
+            <strong>{b.stats[k] ?? "—"}</strong>
           </div>
         ))}
         <div className="compare-line">
-          <strong>{a.form[4]}</strong>Latest form rating
-          <strong>{b.form[4]}</strong>
+          <strong>{a.form[a.form.length - 1] ?? "—"}</strong>Latest form rating
+          <strong>{b.form[b.form.length - 1] ?? "—"}</strong>
         </div>
       </section>
     </>
   );
 }
 export function Settings() {
-  const { d, save, refresh, notice, playing, setPlaying } = useData();
+  const { d, save, refresh, notice, playing, setPlaying, accountEmail, signOut } = useData();
   const [name, sn] = useState(d.profile.name),
     [fav, sf] = useState(d.profile.sports),
-    [teams, st] = useState(d.profile.teams);
+    [teams, st] = useState(d.profile.teams),
+    [countries, sc] = useState(d.profile.countries);
   const [source, ss] = useState(""),
     [src, set] = useState<{
       source: string;
@@ -1192,11 +1249,25 @@ export function Settings() {
               </button>
             ))}
           </div>
+          <h3>Countries & regions</h3>
+          <div className="pills">
+            {[...new Set(d.matches.map((m) => m.region).filter(Boolean))].map((country) => (
+              <button
+                key={country}
+                className={countries.includes(country) ? "selected" : ""}
+                onClick={() => sc(countries.includes(country)
+                  ? countries.filter((x) => x !== country)
+                  : [...countries, country])}
+              >
+                {country}
+              </button>
+            ))}
+          </div>
           <button
             className="primary"
             disabled={!name.trim()}
             onClick={async () => {
-              await save({ name: name.trim(), sports: fav, teams });
+              await save({ name: name.trim(), sports: fav, teams, countries });
               notice("Preferences saved.");
             }}
           >
@@ -1205,6 +1276,13 @@ export function Settings() {
           </button>
         </section>
         <aside className="stack">
+          <section className="panel block">
+            <h2>Account</h2>
+            <p>{accountEmail}</p>
+            <button className="secondary" onClick={() => signOut().catch((e) => notice(String(e)))}>
+              <LogOut size={15} /> Sign out
+            </button>
+          </section>
           <section className="panel block">
             <div className="micro">
               <Radio size={15} /> DEMO FEED

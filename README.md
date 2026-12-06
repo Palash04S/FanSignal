@@ -8,9 +8,9 @@ FanSignal is a multi-sport match centre for football, cricket and Formula 1. It 
 | --- | --- | --- |
 | Frontend | `web/` | React 19, TypeScript, Vite, Tailwind, React Router, Recharts, Lucide |
 | Backend | `server/` | Node.js, Express 5, official MongoDB Node.js driver |
-| Database | MongoDB (Atlas or local) | 13 collections with indexes, including a TTL index |
+| Database | MongoDB (Atlas or local) | 15 collections with indexes, including TTL indexes |
 
-The bundled matchday is **fictional demo data**. Scores and player statistics are illustrative, and the app labels them as such.
+The bundled matchday is **fictional demo data**. Scores and player statistics are illustrative, and the app labels them as such. FanSignal accounts use email and password; preferences and saved matches are linked to the account and remain available after signing in on another device.
 
 ---
 
@@ -88,9 +88,9 @@ To seed without starting the server, run `npm run seed`.
 
 ## 5. Develop with hot reload
 
-The Vite dev server proxies `/api` to port **3100** (see `web/vite.config.ts`).
+The Vite dev server proxies `/api` to port **3000** (see `web/vite.config.ts`), matching the API's default port.
 
-1. In `server/.env` set `PORT=3100`.
+1. In `server/.env`, set `PORT=3000` if it is already set to a different port.
 2. Terminal 1: `npm run dev:api` (restarts the API when server files change).
 3. Terminal 2: `npm run dev:web`, then open the URL Vite prints (usually http://localhost:5173).
 
@@ -99,10 +99,10 @@ The Vite dev server proxies `/api` to port **3100** (see `web/vite.config.ts`).
 1. **Match Centre**: open the Arsenal vs Chelsea scorecard and follow it with the star.
 2. **Smart Signals**: open the Saka goal and read **Why it matters**. Open the player profile and compare him with another footballer.
 3. **What If Lab**: explore the alternative shot outcome, the dropped catch or the earlier pit stop. The backend calculates the hypothetical value and stores it separately. The actual match is never changed.
-4. **Profile & settings** (avatar): choose favourite sports and teams. Then click **Play next event**, or auto-play the three scripted events every 15 seconds.
+4. **Profile & settings** (avatar): update favourite sports, teams, players and countries/regions. Then click **Play next event**, or auto-play the three scripted events every 15 seconds.
 5. **Catch Me Up**: choose **Since last visit** to see only the important moments released after you last opened that match.
 
-Everything you change is saved in MongoDB under an anonymous guest cookie (`fs_guest`, HttpOnly). It persists across reloads and is separate for each browser.
+Sign in on the first screen, or choose **Create account** if you are new. After your first sign-in, choose favourite sports, teams, players and available countries/regions in the onboarding dialog; you can skip it to see every match without favourites, and change preferences later in settings. Selected interests move related matches and signals to the top. Your account preferences are restored when you sign in on another device. Passwords are stored as scrypt hashes; sessions use HttpOnly cookies and expire after 30 days. Account recovery and email verification are not implemented yet.
 
 ## 7. Configuration (`server/.env`)
 
@@ -113,11 +113,12 @@ Everything you change is saved in MongoDB under an anonymous guest cookie (`fs_g
 | `PORT` | `3000` | HTTP port |
 | `SEED_ON_START` | `true` | Load or refresh the demo catalogue on start |
 | `TRUST_PROXY` | `false` | Set `true` behind Render, Railway or Nginx so HTTPS and client IPs are detected |
-| `RATE_LIMIT_PER_MINUTE` | `30` | Per-client limit for `/api/insight` and `/api/sources` |
+| `RATE_LIMIT_PER_MINUTE` | `30` | Per-client limit for AI-powered endpoints and provider lookups |
 | `PRIORITY_WEIGHTS` | `0.35,0.30,0.20,0.15` | Severity, impact, relevance and recency weights for Smart Signals |
 | `AI_PROVIDER` | (auto) | `openai`, `gemini` or `none`. If empty, the server uses whichever key is set. |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | (empty), `gpt-4o-mini` | OpenAI Chat Completions |
-| `GEMINI_API_KEY`, `GEMINI_MODEL` | (empty), `gemini-2.0-flash` | Google Gemini `generateContent` |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | (empty), `gemini-3.8-flash` | Google Gemini `generateContent` |
+| `AI_TIMEOUT_MS` | `45000` | Timeout for AI provider requests in milliseconds |
 | `DATA_MODE` | `live` | `live` uses provider-backed data; `demo` retains the scripted replay catalogue |
 | `F1_SEASON` | `2024` | Historical Formula 1 season used when the provider free plan blocks current seasons |
 | `API_FOOTBALL_KEY` | (empty) | Enables API-Football fixtures, events and match details |
@@ -128,7 +129,7 @@ Everything you change is saved in MongoDB under an anonymous guest cookie (`fs_g
 | `PROVIDER_CACHE_SECONDS` | `300` | How long provider results are cached in MongoDB |
 | `WEB_DIST` | `../web/dist` | Folder of the built frontend that the server serves |
 
-> **Check the AI model names before you rely on them.** Model names and availability change often. Confirm that the `OPENAI_MODEL` or `GEMINI_MODEL` you set is still offered in the provider's current documentation. If a call fails, the app falls back to the rule-based text and logs the error in `ai_interactions`.
+> **Check the AI model names before you rely on them.** Model names and availability change often. The server defaults to `gemini-3.8-flash` and upgrades retired Gemini 2.0 Flash settings automatically. If Gemini returns 404 for a configured model, FanSignal lists models available to that key and retries with one supporting `generateContent`. Confirm that any custom `OPENAI_MODEL` or `GEMINI_MODEL` is still offered in the provider's current documentation. Match Assistant shows a safe, actionable error when a provider call fails; details are recorded in `ai_interactions`.
 
 ### How the AI explanation stays grounded
 
@@ -136,6 +137,7 @@ Everything you change is saved in MongoDB under an anonymous guest cookie (`fs_g
 - The prompt forbids predictions and new statistics.
 - The server **validates** the answer. It must be 20 to 700 characters, and **every number in it must already appear in the facts**. Otherwise the answer is discarded and the labelled rule-based explanation is shown.
 - The source label always says which kind of text you are reading. Successful answers are cached in `ai_interactions`, so repeat views do not call the provider again.
+- Smart Signal rankings remain deterministic; opening a signal uses Gemini (when configured) to explain its factual context. What If calculations likewise stay deterministic, while Gemini can explain the scenario or the simulation results. Both keep a labelled rule-based explanation when AI is unavailable.
 
 ### Live provider lookups
 
@@ -155,7 +157,9 @@ Free plans differ in coverage, rate limits and live access. Check each provider'
 | `players` | Profiles, match stats, form | unique `provider_player_id + sport`; `sport + team_code` |
 | `match_events` | Timeline events, severity, impact and replay step | unique `provider_event_id`; `match_id + offset`; `player_id` |
 | `scenario_templates` | Supported What If scenarios | `match_id`; `event_id` |
-| `users` | Guest profile: name, favourite sports and teams, replay position | `_id` (the guest id) |
+| `users` | Profile preferences, followed teams/regions and replay position | `_id` (account id) |
+| `user_accounts` | Email and scrypt password hash for each account | unique `email` |
+| `user_sessions` | Hashed login sessions with expiry | TTL on `expires_at` |
 | `user_followed_matches` | Followed matches | unique `user_id + match_id` |
 | `user_favourite_players` | Favourite players | unique `user_id + player_id` |
 | `match_visits` | Last viewed time for each match (powers Catch Me Up) | unique `user_id + match_id` |
@@ -170,7 +174,7 @@ Smart Signals priority is calculated per user on each request:
 priority = 0.35 × severity + 0.30 × match impact + 0.20 × relevance + 0.15 × recency
 ```
 
-Relevance increases for followed matches, favourite sports, favourite players and favourite teams. Recency drops by 2 points per minute. The result is grouped as **High priority** (75 or more), **Worth watching** (40 to 74) or **Routine** (below 40).
+Relevance increases for followed matches, favourite sports, favourite players, favourite teams and selected match regions. The dashboard also puts followed and preferred team/player/region matches first. Recency drops by 2 points per minute. The result is grouped as **High priority** (75 or more), **Worth watching** (40 to 74) or **Routine** (below 40).
 
 ## 9. API reference
 
@@ -180,13 +184,19 @@ All endpoints are under `/api` and return JSON. Errors look like `{ "detail": "�
 
 | Method | Path | Description |
 | --- | --- | --- |
+| GET | `/auth/options` | Available sports, teams, players and match regions for onboarding |
+| GET | `/auth/me` | Current account session |
+| POST | `/auth/signup` | Create an account |
+| POST | `/auth/login` | Sign in with email and password |
+| POST | `/auth/logout` | End the current account session |
 | GET | `/dashboard` | Matches, ranked events, players, teams, scenarios, profile |
-| PATCH | `/preferences` | Update `name`, `sports`, `teams`, `matches`, `players` (all optional; IDs are validated) |
+| PATCH | `/preferences` | Update `name`, `sports`, `teams`, `countries`, `matches`, `players`, and `preferencesComplete` (all optional; selections are validated) |
 | POST | `/replay` | `{ "step": 0-3 }`: advance or reset the scripted matchday (0 also clears visits) |
 | POST | `/visits/:matchId` | Record that the match was viewed |
 | GET | `/recaps/:matchId?scope=missed\|match` | Catch Me Up events |
 | POST | `/scenarios` | `{ "scenario": "goal" }`: run a What If calculation |
 | POST | `/insight/:eventId` | Why It Matters text and its source label |
+| POST | `/matches/:matchId/chat` | Match Assistant answer grounded in match, timeline, signal and player facts |
 | GET | `/sources/:kind` | `f1`, `football` or `cricket` provider lookup |
 
 **Additional endpoints**

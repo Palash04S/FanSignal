@@ -1375,6 +1375,205 @@ dialog::backdrop {
   font-size: 13px;
   color: var(--muted);
 }
+.auth-shell {
+  min-height: 100vh;
+  width: min(100% - 32px, 820px);
+  margin: 0 auto;
+  padding: 38px 0;
+  display: grid;
+  place-items: center;
+}
+.auth-card {
+  width: 100%;
+  padding: clamp(22px, 5vw, 42px);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 30px;
+  font: 700 25px "Barlow Condensed";
+}
+.auth-card > .micro {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--lime);
+}
+.auth-card h1 {
+  margin: 10px 0 5px;
+  font: 700 36px "Barlow Condensed";
+}
+.auth-intro,
+.auth-note,
+.auth-security {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.auth-tabs {
+  display: flex;
+  gap: 8px;
+  margin: 22px 0;
+  border-bottom: 1px solid var(--border);
+}
+.auth-tabs button {
+  padding: 10px 13px;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+}
+.auth-tabs button[aria-selected="true"] {
+  color: var(--lime);
+  border-color: var(--lime);
+}
+.auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 13px 0;
+  color: #c3c9cc;
+  font-size: 12px;
+  font-weight: 600;
+}
+.auth-field input {
+  min-height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0 11px;
+  color: var(--text);
+  background: #17191b;
+}
+.auth-field small {
+  color: var(--muted);
+  font-weight: 400;
+}
+.auth-preferences {
+  margin-top: 25px;
+  padding-top: 17px;
+  border-top: 1px solid var(--border);
+}
+.auth-preferences h2 {
+  font: 600 21px "Barlow Condensed";
+}
+.auth-preferences fieldset {
+  margin: 16px 0 0;
+  padding: 0;
+  border: 0;
+}
+.auth-preferences legend {
+  margin-bottom: 8px;
+  color: #d3d8d9;
+  font-size: 12px;
+  font-weight: 600;
+}
+.auth-choice-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  max-height: 190px;
+  overflow: auto;
+  padding: 1px 3px 4px 1px;
+}
+.auth-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 7px 10px;
+  color: #bdc3c5;
+  background: #1e2124;
+  border: 1px solid #34383a;
+  border-radius: 6px;
+  font-size: 11px;
+  text-align: left;
+}
+.auth-choice.selected {
+  color: var(--lime);
+  border-color: #71864a;
+}
+.auth-error {
+  margin: 15px 0;
+  color: #ff9a91;
+  font-size: 13px;
+}
+.auth-submit {
+  width: 100%;
+  min-height: 42px;
+  margin-top: 18px;
+}
+.auth-submit:disabled {
+  opacity: .6;
+  cursor: not-allowed;
+}
+.auth-security {
+  display: block;
+  margin-top: 18px;
+  text-align: center;
+}
+.auth-spinner {
+  animation: auth-spin 1s linear infinite;
+}
+.preferences-overlay {
+  position: fixed;
+  z-index: 20;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: #080a0bdc;
+  backdrop-filter: blur(5px);
+}
+.preferences-dialog {
+  width: min(760px, 100%);
+  max-height: min(88vh, 880px);
+  overflow: auto;
+  padding: clamp(20px, 4vw, 34px);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  box-shadow: 0 24px 90px #0009;
+}
+.preferences-dialog > .micro {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--lime);
+}
+.preferences-dialog h2 {
+  margin: 11px 0 5px;
+  font: 700 30px "Barlow Condensed";
+}
+.preferences-dialog .auth-preferences {
+  margin-top: 16px;
+  padding-top: 0;
+  border: 0;
+}
+.preferences-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 24px;
+  padding-top: 15px;
+  border-top: 1px solid var(--border);
+}
+.preferences-actions button:disabled {
+  opacity: .6;
+  cursor: not-allowed;
+}
+.player-portrait {
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+}
+@keyframes auth-spin {
+  to { transform: rotate(360deg); }
+}
 @media (min-width: 1550px) {
   .spotlight {
     padding: 26px 36px;
@@ -1709,6 +1908,17 @@ dialog::backdrop {
   }
   .compare-select {
     gap: 8px;
+  }
+  .preferences-overlay {
+    padding: 8px;
+  }
+  .preferences-dialog {
+    max-height: 94vh;
+    padding: 18px;
+  }
+  .preferences-actions {
+    align-items: stretch;
+    flex-direction: column-reverse;
   }
   .hero-score .live-clock i {
     width: 4px;

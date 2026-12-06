@@ -5,7 +5,75 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "../src/app.js";
 import { seedDatabase } from "../src/seed/seed.js";
+import {
+  DEFAULT_GEMINI_MODEL,
+  chooseProvider,
+  explainStructuredContext,
+  resolveGeminiModel,
+} from "../src/services/ai.js";
 import { MemoryRepository } from "./helpers/memoryRepository.js";
+
+test("retired Gemini model settings are upgraded to a supported default", () => {
+  assert.equal(DEFAULT_GEMINI_MODEL, "gemini-3.8-flash");
+  assert.equal(resolveGeminiModel("gemini-2.0-flash"), DEFAULT_GEMINI_MODEL);
+  assert.equal(resolveGeminiModel("gemini-2.0-flash-001"), DEFAULT_GEMINI_MODEL);
+  assert.equal(resolveGeminiModel("gemini-3.8-pro"), "gemini-3.8-pro");
+});
+
+test("available Gemini key is used when the preferred provider key is missing", () => {
+  assert.equal(chooseProvider({
+    provider: "openai", openaiKey: "", geminiKey: "test-key",
+  }), "gemini");
+});
+
+test("Gemini discovers and retries a key-available model after a model 404", async () => {
+  const originalFetch = globalThis.fetch;
+  const requestedUrls = [];
+  let retryGenerationConfig;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    requestedUrls.push(url);
+    if (url.endsWith("/v1beta/models?pageSize=1000")) {
+      return new Response(JSON.stringify({
+        models: [{ name: "models/gemini-3.8-flash", supportedGenerationMethods: ["generateContent"] }],
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (url.includes("/models/unavailable-model:generateContent")) {
+      return new Response("{}", { status: 404 });
+    }
+    if (url.includes("/models/gemini-3.8-flash:generateContent")) {
+      retryGenerationConfig = JSON.parse(init.body).generationConfig;
+      return new Response(JSON.stringify({
+        candidates: [{ content: { parts: [{ text: "Arsenal are ahead in this fixture." }] } }],
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    throw new Error("Unexpected Gemini test request");
+  };
+  const ai = {
+    provider: "gemini", geminiKey: "test-key", geminiModel: "unavailable-model", timeoutMs: 1000,
+  };
+  try {
+    const answer = await explainStructuredContext({
+      repo: {
+        findCachedAi: async () => null,
+        insertAiInteraction: async () => {},
+      },
+      ai,
+      userId: "test-user",
+      contextType: "match_chat",
+      contextId: "test-match",
+      facts: { question: "Who is ahead?" },
+      minLength: 3,
+    });
+    assert.equal(answer.text, "Arsenal are ahead in this fixture.");
+    assert.equal(ai.geminiModel, "gemini-3.8-flash");
+    assert.equal(retryGenerationConfig.thinkingConfig.thinkingLevel, "low");
+    assert.equal("temperature" in retryGenerationConfig, false);
+    assert.equal(requestedUrls.length, 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 
 const config = {
   trustProxy: false,
@@ -19,6 +87,7 @@ const config = {
 
 let repo, server, base;
 const servers = [];
+let clientNumber = 0;
 
 async function startApp(options = {}) {
   const s = createApp({ repo, config: { ...config, ...options.config }, aiCall: options.aiCall });
@@ -30,20 +99,40 @@ async function startApp(options = {}) {
 }
 
 /** A browser-like client that keeps its guest cookie. */
-function client(url = base) {
-  let cookie = "";
-  const call = async (path, method = "GET", body) => {
+function client(url = base, autoSignup = true) {
+  const cookies = new Map();
+  let signedUp = false;
+  const rawCall = async (path, method = "GET", body) => {
     const r = await fetch(url + "/api/" + path, {
       method,
       headers: {
-        ...(cookie ? { cookie } : {}),
+        ...(cookies.size ? { cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join("; ") } : {}),
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
       },
       body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
     });
-    const set = r.headers.get("set-cookie");
-    if (set) cookie = set.split(";")[0];
+    const set = typeof r.headers.getSetCookie === "function"
+      ? r.headers.getSetCookie().join(", ")
+      : r.headers.get("set-cookie") || "";
+    for (const name of ["fs_guest", "fs_session"]) {
+      const match = set.match(new RegExp("(?:^|[,; ]\\s*)" + name + "=([^;,]*)"));
+      if (match) cookies.set(name, match[1]);
+    }
     return { status: r.status, headers: r.headers, json: await r.json() };
+  };
+  const call = async (path, method = "GET", body) => {
+    if (autoSignup && !signedUp) {
+      signedUp = true;
+      const id = ++clientNumber;
+      const result = await rawCall("auth/signup", "POST", {
+        email: `test-${id}@example.test`,
+        name: "Test User",
+        password: "test-password-123",
+        preferences: {},
+      });
+      if (result.status !== 201) throw new Error(result.json.detail || "Test sign-up failed");
+    }
+    return rawCall(path, method, body);
   };
   return {
     get: (p) => call(p),
@@ -74,11 +163,88 @@ after(async () => {
 });
 
 test("guest cookie is HttpOnly and API responses are not cached", async () => {
-  const r = await fetch(base + "/api/dashboard");
+  const r = await fetch(base + "/api/auth/me");
   const cookie = r.headers.get("set-cookie");
   assert.match(cookie, /^fs_guest=[0-9a-f]{32};/);
   assert.match(cookie, /HttpOnly/);
   assert.equal(r.headers.get("cache-control"), "no-store");
+  assert.equal((await r.json()).authenticated, false);
+  const dashboard = await fetch(base + "/api/dashboard", { headers: { cookie: cookie.split(";")[0] } });
+  assert.equal(dashboard.status, 401);
+});
+
+test("accounts persist preferences across sign-in and protect personalized endpoints", async () => {
+  const c = client(base, false);
+  const options = await c.get("auth/options");
+  assert.ok(options.json.sports.includes("Football"));
+  assert.ok(options.json.countries.includes("England"));
+  assert.ok(options.json.playerOptions.some((player) => player.id === "saka"));
+
+  const signup = await c.post("auth/signup", {
+    email: "Supporter@Example.test",
+    name: "Match Fan",
+    password: "secure-password-123",
+    preferences: {
+      sports: ["Football"],
+      teams: ["Arsenal"],
+      players: ["saka"],
+      countries: ["England"],
+    },
+  });
+  assert.equal(signup.status, 201);
+  assert.equal(signup.json.profile.name, "Match Fan");
+  assert.deepEqual(signup.json.profile.countries, ["England"]);
+  assert.equal(signup.json.profile.preferencesComplete, false);
+  assert.match(signup.headers.get("set-cookie") || "", /fs_session=/);
+  const savedAccount = await repo.findAccountByEmail("supporter@example.test");
+  assert.match(savedAccount.password_hash, /^scrypt\$/);
+  assert.notEqual(savedAccount.password_hash, "secure-password-123");
+  assert.equal("password_hash" in signup.json, false);
+
+  const duplicate = await client(base, false).post("auth/signup", {
+    email: "supporter@example.test", name: "Other", password: "secure-password-123",
+  });
+  assert.equal(duplicate.status, 409);
+
+  assert.equal((await c.get("dashboard")).json.profile.teams[0], "Arsenal");
+  assert.equal((await c.post("auth/logout", {})).status, 200);
+  assert.equal((await c.get("dashboard")).status, 401);
+
+  const login = client(base, false);
+  assert.equal((await login.post("auth/login", {
+    email: "supporter@example.test", password: "wrong-password",
+  })).status, 401);
+  const signedIn = await login.post("auth/login", {
+    email: "SUPPORTER@example.test", password: "secure-password-123",
+  });
+  assert.equal(signedIn.status, 200);
+  assert.equal(signedIn.json.profile.name, "Match Fan");
+  assert.deepEqual(signedIn.json.profile.players, ["saka"]);
+  assert.deepEqual(signedIn.json.profile.countries, ["England"]);
+
+  const allMatches = (await login.get("dashboard")).json.matches.map((match) => match.id);
+  const skipped = await login.patch("preferences", {
+    sports: [], teams: [], players: [], countries: [], preferencesComplete: true,
+  });
+  assert.equal(skipped.status, 200);
+  assert.equal(skipped.json.preferencesComplete, true);
+  assert.deepEqual(skipped.json.sports, []);
+  assert.deepEqual(skipped.json.teams, []);
+  assert.deepEqual(skipped.json.players, []);
+  assert.deepEqual(skipped.json.countries, []);
+  const afterSkip = (await login.get("dashboard")).json.matches.map((match) => match.id);
+  assert.deepEqual(new Set(afterSkip), new Set(allMatches), "skipping favourites keeps every match available");
+
+  await login.post("auth/logout", {});
+  const secondSignup = await login.post("auth/signup", {
+    email: "second-account@example.test",
+    name: "Second Account",
+    password: "another-password-123",
+  });
+  assert.equal(secondSignup.status, 201, "a browser's persistent guest cookie must not block a later signup");
+  const firstAccount = await repo.findAccountByEmail("supporter@example.test");
+  const secondAccount = await repo.findAccountByEmail("second-account@example.test");
+  assert.notEqual(firstAccount.user_id, secondAccount.user_id);
 });
 
 test("every team has linked profiles and fixtures", async () => {
@@ -135,6 +301,8 @@ test("all scenarios preserve the original state and are stored separately", asyn
     assert.equal(r.status, 200);
     assert.equal(r.json.after, s.before + s.delta);
     assert.equal(r.json.question, s.question);
+    assert.equal(r.json.analysis, s.analysis);
+    assert.equal(r.json.analysisSource, "Rule-based scenario analysis");
   }
   assert.deepEqual((await c.get("dashboard")).json.matches, start.matches);
   const bad = await c.post("scenarios", { scenario: "unknown" });
@@ -220,6 +388,7 @@ test("invalid input returns 4xx with a readable detail", async () => {
   assert.equal((await c.patch("preferences", { name: "" })).status, 422);
   assert.equal((await c.patch("preferences", { name: "x".repeat(33) })).status, 422);
   assert.equal((await c.patch("preferences", { sports: "Cricket" })).status, 422);
+  assert.equal((await c.patch("preferences", { countries: ["Atlantis"] })).status, 422);
   assert.equal((await c.raw("preferences", "PATCH", "{not json")).status, 422);
   assert.equal((await c.post("visits/nope")).status, 404);
   assert.equal((await c.get("recaps/ars-che?scope=everything")).status, 422);
@@ -269,8 +438,105 @@ test("AI insight is grounded, validated and cached", async () => {
   assert.equal(ungrounded.json.source, "Rule-based insight · factual event unavailable");
 });
 
+test("Gemini explains Smart Signals and What If results without changing calculations", async () => {
+  const calls = [];
+  const reply = "The event changes the pressure between the sides, but the hypothetical score remains separate from the real match.";
+  const url = await startApp({
+    config: {
+      ai: { ...config.ai, provider: "gemini", geminiKey: "test-gemini-key" },
+    },
+    aiCall: async (ai, facts, provider, systemPrompt) => {
+      calls.push({ facts, systemPrompt, provider, key: ai.geminiKey });
+      return reply;
+    },
+  });
+  const c = client(url);
+
+  const signal = await c.post("insight/saka-goal");
+  assert.equal(signal.status, 200);
+  assert.equal(signal.json.text, reply);
+  assert.equal(signal.json.source, "AI-generated analysis · factual match context");
+  assert.match(calls[0].facts, /"title":"Saka puts Arsenal ahead"/);
+  assert.match(calls[0].facts, /fictional demo data/);
+  assert.equal(calls[0].provider, "gemini");
+  assert.equal(calls[0].key, "test-gemini-key");
+
+  const scenario = await c.post("scenarios", { scenario: "goal" });
+  assert.equal(scenario.status, 200);
+  assert.equal(scenario.json.after, 1);
+  assert.equal(scenario.json.analysis, reply);
+  assert.equal(scenario.json.analysisSource, "AI-generated scenario analysis · factual match context");
+  assert.match(calls[1].facts, /"hypotheticalState"/);
+  assert.match(calls[1].facts, /fictional demo data/);
+  assert.match(calls[1].systemPrompt, /directly answer the user's scenario or question/);
+  await c.post("scenarios", { scenario: "goal" });
+  assert.equal(calls.length, 2, "repeat What If analysis is served from cache");
+
+  const simulation = await c.post("matches/ars-che/simulate", {
+    minute: 70, homeScore: 2, awayScore: 1, scenario: "home-scores-next",
+  });
+  assert.equal(simulation.status, 200);
+  assert.equal(simulation.json.iterations, 10000);
+  assert.equal(simulation.json.analysis, reply);
+  assert.equal(simulation.json.analysisSource, "AI-generated simulation analysis · factual match context");
+  assert.equal(calls.length, 3);
+  assert.match(calls[2].facts, /"simulation"/);
+});
+
+test("Match Assistant answers with Gemini using player and match facts", async () => {
+  const calls = [];
+  const url = await startApp({
+    config: {
+      ai: { ...config.ai, provider: "gemini", geminiKey: "test-gemini-key" },
+    },
+    aiCall: async (ai, facts, provider, systemPrompt) => {
+      calls.push({ ai, facts, provider, systemPrompt });
+      return "Yes.";
+    },
+  });
+  const answer = await client(url).post("matches/ars-che/chat", {
+    question: "Is Arsenal leading?",
+  });
+  assert.equal(answer.status, 200);
+  assert.equal(answer.json.text, "Yes.");
+  assert.equal(answer.json.source, "AI match assistant · retrieved match context");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].provider, "gemini");
+  assert.equal(calls[0].ai.geminiKey, "test-gemini-key");
+  assert.match(calls[0].facts, /"question":"Is Arsenal leading\?"/);
+  assert.match(calls[0].facts, /"score"/);
+  assert.match(calls[0].facts, /"statistics"/);
+  assert.match(calls[0].facts, /Bukayo Saka/);
+  assert.match(calls[0].systemPrompt, /directly in two to four concise sentences/);
+});
+
+test("Match Assistant shows an actionable provider error instead of a generic fallback", async () => {
+  const url = await startApp({
+    config: {
+      ai: { ...config.ai, provider: "gemini", geminiKey: "test-gemini-key" },
+    },
+    aiCall: async () => { throw new Error("Gemini HTTP 403"); },
+  });
+  const answer = await client(url).post("matches/ars-che/chat", {
+    question: "How is the match going?",
+  });
+  assert.equal(answer.status, 200);
+  assert.match(answer.json.text, /Gemini rejected its API credentials/);
+  assert.equal(answer.json.source, "AI unavailable · rule-based fallback");
+});
+
 test("smart signal and simulation calculations are deterministic", async () => {
   const intelligence = await import("../src/services/intelligence.js");
+  const { apiPlayers } = await import("../src/services/snapshot.js");
+  const livePlayer = apiPlayers({
+    teams: [{ name: "Arsenal", short: "ARS", image: "", colour: "#000", sport: "Football", competition: "PL" }],
+    players: [{
+      id: "football-player-7", name: "Example Player", sport: "Football", teamCode: "ARS",
+      role: "Winger", stats: { goals: null, assists: 1 }, form: [], partial: true,
+    }],
+  })[0];
+  assert.deepEqual(livePlayer.stats, { assists: 1 }, "unavailable provider stats should not render as blank values");
+
   const match = { id: "football-1", sport: "Football", teams: [{ name: "Arsenal" }], teamCodes: ["F1-H"] };
   const profile = { sports: ["Football"], teams: ["Arsenal"], matches: ["football-1"], players: [] };
   const teamsByCode = new Map([["F1-H", { name: "Arsenal" }]]);
@@ -282,6 +548,15 @@ test("smart signal and simulation calculations are deterministic", async () => {
   assert.ok(scored.factors.impact >= 90);
   assert.equal(scored.factors.relevance, 100);
   assert.ok(scored.factors.recency >= 80);
+  const countrySignal = intelligence.scoreSignal(
+    { kind: "Shot", offset: 1 },
+    { id: "region-match", sport: "Football", region: "England", teamCodes: [], teams: [] },
+    { sports: [], teams: [], matches: [], players: [], countries: ["England"] },
+    new Map(),
+    undefined,
+    Date.now(),
+  );
+  assert.equal(countrySignal.factors.relevance, 73);
 
   const first = intelligence.simulateMatch({ minute: 60, homeScore: 1, awayScore: 1, homeRate: 1.35, awayRate: 1.15 }, 10000, 2024);
   const second = intelligence.simulateMatch({ minute: 60, homeScore: 1, awayScore: 1, homeRate: 1.35, awayRate: 1.15 }, 10000, 2024);
@@ -364,6 +639,9 @@ test("additional REST endpoints", async () => {
   assert.equal(match.match.id, "ars-che");
   assert.ok(match.scenarios.length === 2 && match.players.length > 0);
   assert.equal((await c.get("matches?status=Upcoming")).json.matches.length, 5);
-  assert.equal((await c.get("players/saka")).json.events.length, 2);
+  const playerDetails = (await c.get("players/saka")).json;
+  assert.equal(playerDetails.events.length, 2);
+  assert.equal(playerDetails.player.stats.Goals, 2);
+  assert.equal(playerDetails.player.form.length, 5);
   assert.equal((await c.get("teams?sport=Formula 1")).json.teams.length, 6);
 });

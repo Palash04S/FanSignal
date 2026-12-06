@@ -1,12 +1,19 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
+import { resolveGeminiModel } from "./services/ai.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const serverRoot = path.resolve(here, "..");
 
 // Values already in the environment win over the .env file.
 dotenv.config({ path: path.join(serverRoot, ".env"), quiet: true });
+
+const configuredGeminiModel = process.env.GEMINI_MODEL || "";
+const geminiModel = resolveGeminiModel(configuredGeminiModel);
+if (configuredGeminiModel && geminiModel !== configuredGeminiModel.trim()) {
+  console.warn(`[fansignal] GEMINI_MODEL "${configuredGeminiModel}" is retired; using "${geminiModel}".`);
+}
 
 function weights(raw) {
   const parts = (raw || "").split(",").map(Number);
@@ -32,8 +39,8 @@ export const config = {
     openaiKey: process.env.OPENAI_API_KEY || "",
     openaiModel: process.env.OPENAI_MODEL || "gpt-4o-mini",
     geminiKey: process.env.GEMINI_API_KEY || "",
-    geminiModel: process.env.GEMINI_MODEL || "gemini-2.0-flash",
-    timeoutMs: Number(process.env.AI_TIMEOUT_MS || 12000),
+    geminiModel,
+    timeoutMs: Number(process.env.AI_TIMEOUT_MS || 45000),
   },
   providers: {
     apiFootballKey: process.env.API_FOOTBALL_KEY || "",

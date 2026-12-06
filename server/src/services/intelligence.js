@@ -47,6 +47,7 @@ export function relevanceForEvent(event, match, profile, teamsByCode) {
   if (profile?.sports?.includes(match?.sport)) score += 12;
   if (profile?.matches?.includes(match?.id)) score += 15;
   if (favoriteTeam) score += 12;
+  if (profile?.countries?.includes(match?.region)) score += 8;
   if (event.player && profile?.players?.includes(event.player)) score += 6;
   return clamp(score);
 }

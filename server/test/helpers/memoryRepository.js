@@ -5,6 +5,9 @@ export class MemoryRepository {
   constructor() {
     this.catalog = null;
     this.users = new Map();
+    this.accountsByEmail = new Map();
+    this.accountsByUserId = new Map();
+    this.authSessions = new Map();
     this.links = { matches: [], players: [] };
     this.visits = [];
     this.scenarios = [];
@@ -107,6 +110,38 @@ export class MemoryRepository {
   }
   async getUser(id) {
     return this.users.get(id) ?? null;
+  }
+  async createAccount({ userId, email, passwordHash }) {
+    if (this.accountsByEmail.has(email)) {
+      const error = new Error("duplicate account email");
+      error.code = 11000;
+      throw error;
+    }
+    const account = { user_id: userId, email, password_hash: passwordHash };
+    this.accountsByEmail.set(email, account);
+    this.accountsByUserId.set(userId, account);
+  }
+  async findAccountByEmail(email) {
+    return this.accountsByEmail.get(email) ?? null;
+  }
+  async findAccountByUserId(userId) {
+    return this.accountsByUserId.get(userId) ?? null;
+  }
+  async deleteAccount(userId) {
+    const account = this.accountsByUserId.get(userId);
+    if (!account) return;
+    this.accountsByEmail.delete(account.email);
+    this.accountsByUserId.delete(userId);
+  }
+  async createAuthSession({ tokenHash, userId, expiresAt }) {
+    this.authSessions.set(tokenHash, { user_id: userId, expires_at: expiresAt });
+  }
+  async findAuthSession(tokenHash) {
+    const session = this.authSessions.get(tokenHash);
+    return session && session.expires_at > new Date() ? session : null;
+  }
+  async deleteAuthSession(tokenHash) {
+    this.authSessions.delete(tokenHash);
   }
   async updateUser(id, fields) {
     this.users.set(id, { ...(this.users.get(id) || {}), ...structuredClone(fields) });
