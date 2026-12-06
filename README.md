@@ -2,6 +2,8 @@
 
 **Never miss what matters. Explore what could have been.**
 
+[Live app](https://fansignal.onrender.com/)
+
 FanSignal is a multi-sport match companion for football, cricket and Formula 1. It helps fans focus on the moments that shape a match, understand why those moments matter, catch up after stepping away, and explore alternative outcomes.
 
 ## The fan problem
