@@ -120,9 +120,16 @@ export function snapshot(catalog, profile, weights) {
 
 /** Players with their team hydrated from the directory. */
 export function apiPlayers(catalog) {
-  const teams = new Map(catalog.teams.map((t) => [t.short, t]));
+  const teamsByCode = new Map(catalog.teams.map((t) => [`${t.sport}:${t.short}`, t]));
+  const teamsByProviderId = new Map(
+    catalog.teams
+      .filter((t) => t.providerTeamId)
+      .map((t) => [`${t.sport}:${t.providerTeamId}`, t]),
+  );
   return catalog.players.map((p) => {
-    const t = teams.get(p.teamCode) || {
+    const t = (p.providerTeamId && teamsByProviderId.get(`${p.sport}:${p.providerTeamId}`))
+      || teamsByCode.get(`${p.sport}:${p.teamCode}`)
+      || {
       name: p.teamName || p.teamCode || "Unknown team", short: p.teamCode || "TEAM", image: "", colour: "#7CFF4F", sport: p.sport, competition: "",
     };
     return {
@@ -131,8 +138,10 @@ export function apiPlayers(catalog) {
       sport: p.sport,
       team: {
         name: t.name, short: t.short, image: t.image || p.image || "", colour: t.colour,
-        sport: t.sport, competition: t.competition,
+        sport: t.sport, competition: t.competition, providerTeamId: t.providerTeamId || null,
       },
+      country: p.country || null,
+      teamKnown: Boolean(t.providerTeamId || teamsByCode.has(`${p.sport}:${p.teamCode}`) || p.teamName),
       role: p.role,
       stats: Object.fromEntries(
         Object.entries(p.stats || {}).filter(([, value]) => value !== null && value !== undefined && value !== ""),
@@ -146,22 +155,29 @@ export function apiPlayers(catalog) {
 
 /**
  * Catch Me Up: important events (priority ≥ 40) for one match, oldest first.
- * With scope "missed" and a previous visit, only replay events released since
- * that visit are included.
+ * With scope "missed", include replay events released since the visit and live
+ * events that were not present in the event snapshot saved at that visit.
  */
 export function recapEvents(catalog, events, profile, matchId, scope) {
   const visit = profile.visited[matchId] || null;
   const since = visit ? visit.replay : 0;
-  const fresh = new Set(
+  const freshReplay = new Set(
     replayEvents(catalog)
       .filter((e) => e.replayStep > since && e.replayStep <= profile.replay)
       .map((e) => e.id),
   );
+  const replayIds = new Set(replayEvents(catalog).map((event) => event.id));
+  const visitedEventIds = new Set(visit?.eventIds || []);
   const timeline = [...events]
     .reverse()
     .filter(
-      (e) =>
-        e.match === matchId && e.priority >= 40 && (scope === "match" || !visit || fresh.has(e.id)),
+      (e) => {
+        if (e.match !== matchId || e.priority < 40) return false;
+        if (scope === "match" || !visit) return true;
+        return replayIds.has(e.id)
+          ? freshReplay.has(e.id)
+          : !visitedEventIds.has(e.id);
+      },
     );
   return { events: timeline, visited: visit };
 }

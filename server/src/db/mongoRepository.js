@@ -207,7 +207,25 @@ export class MongoRepository {
       last_updated: m.last_updated || now,
     }));
     const docs = { [C.teams]: liveTeams, [C.matches]: liveMatches,
-      [C.players]: catalog.players.map((p, order) => ({ _id: p.id, ...p, order, is_demo: false, last_updated: now })),
+      [C.players]: catalog.players.map((p, order) => ({
+        _id: p.id,
+        provider_player_id: p.providerPlayerId || p.id,
+        provider_team_id: p.providerTeamId || null,
+        name: p.name,
+        sport: p.sport,
+        team_code: p.teamCode || "",
+        team_name: p.teamName || "",
+        country: p.country || null,
+        role: p.role || "",
+        image: p.image || null,
+        stats: p.stats || {},
+        form: p.form || [],
+        partial: p.partial !== false,
+        order,
+        is_demo: false,
+        data_source: "provider",
+        last_updated: now,
+      })),
       [C.events]: catalog.events.map((e, order) => ({ _id: e.id, ...e, order, is_demo: false, last_updated: now })) };
 
     for (const [name, list] of Object.entries(docs)) {
@@ -217,10 +235,15 @@ export class MongoRepository {
         await this.col(name).deleteMany({ is_demo: false });
       } else if (name === C.events) {
         // Events are owned by on-demand fixture detail refreshes.
+      } else if (name === C.players && !list.length) {
+        // Player records are loaded on demand; an empty catalogue must not erase them.
+      } else if (name === C.players) {
+        const sports = [...new Set(list.map((player) => player.sport).filter(Boolean))];
+        if (sports.length) await this.col(name).deleteMany({ is_demo: false, sport: { $in: sports } });
       } else {
         await this.col(name).deleteMany({ is_demo: false });
       }
-      if (name !== C.events && list.length) {
+      if (name !== C.events && !(name === C.players && !list.length) && list.length) {
         await this.col(name).bulkWrite(list.map((doc) => ({
           replaceOne: { filter: { _id: doc._id }, replacement: doc, upsert: true },
         })), { ordered: false });
@@ -232,22 +255,29 @@ export class MongoRepository {
     if (!players.length) return;
     const teamRows = await this.col(C.teams).find({ is_demo: false }).toArray();
     const teamsByProviderId = new Map(teamRows.map((team) => [String(team.providerTeamId || ""), team]));
+    const existingRows = await this.col(C.players)
+      .find({ _id: { $in: players.map((player) => player.id) } })
+      .toArray();
+    const existingById = new Map(existingRows.map((player) => [player._id, player]));
     await this.col(C.players).bulkWrite(players.map((player, order) => {
       const team = teamsByProviderId.get(String(player.providerTeamId || ""));
+      const existing = existingById.get(player.id);
       const teamCode = team?.short || player.teamName;
       return { replaceOne: {
         filter: { _id: player.id },
         replacement: {
           _id: player.id,
           provider_player_id: player.providerPlayerId,
+          provider_team_id: player.providerTeamId,
           name: player.name,
           sport: player.sport,
           team_code: teamCode,
           team_name: player.teamName,
-          role: player.role,
-          image: player.image,
-          stats: player.stats,
-          form: [],
+          country: player.country || existing?.country || null,
+          role: player.role || existing?.role || "",
+          image: player.image || existing?.image || null,
+          stats: { ...(existing?.stats || {}), ...(player.stats || {}) },
+          form: existing?.form || [],
           partial: player.partial !== false,
           order,
           is_demo: false,
@@ -259,7 +289,7 @@ export class MongoRepository {
     }), { ordered: false });
   }
 
-  async replaceLiveMatchEvents(matchId, events) {
+  async replaceLiveMatchEvents(matchId, events, source = "API-Football") {
     await this.col(C.events).deleteMany({ is_demo: false, match_id: matchId });
     if (!events.length) return;
     await this.col(C.events).bulkWrite(events.map((event, order) => {
@@ -286,7 +316,7 @@ export class MongoRepository {
           provider_payload: event.providerPayload || null,
           order,
           is_demo: false,
-          data_source: "API-Football",
+          data_source: source,
           last_updated: new Date(),
         },
         upsert: true,
@@ -319,8 +349,12 @@ export class MongoRepository {
         historical: m.historical || false, dataSource: m.data_source || null,
       })),
       players: players.map((p) => ({
-        id: p._id, name: p.name, sport: p.sport, teamCode: p.team_code,
-        role: p.role, stats: p.stats, form: p.form, teamName: p.team_name || null, image: p.image || null, partial: p.partial || false,
+        id: p._id, name: p.name, sport: p.sport, teamCode: p.team_code || p.teamCode,
+        providerPlayerId: p.provider_player_id || p.providerPlayerId || p._id,
+        providerTeamId: p.provider_team_id || p.providerTeamId || null,
+        country: p.country || null,
+        role: p.role, stats: p.stats, form: p.form, teamName: p.team_name || p.teamName || null,
+        image: p.image || null, partial: p.partial || false,
       })),
       events: events.map((e) => ({
         id: e._id, match: e.match_id, clock: e.clock, offset: e.offset, title: e.title,
@@ -422,14 +456,18 @@ export class MongoRepository {
   async listVisits(userId) {
     const rows = await this.col(C.visits).find({ user_id: userId }).toArray();
     return Object.fromEntries(
-      rows.map((r) => [r.match_id, { replay: r.replay_step, at: r.viewed_at.toISOString() }]),
+      rows.map((r) => [r.match_id, {
+        replay: r.replay_step,
+        at: r.viewed_at.toISOString(),
+        eventIds: r.event_ids || [],
+      }]),
     );
   }
 
-  async upsertVisit(userId, matchId, replayStep, at) {
+  async upsertVisit(userId, matchId, replayStep, at, eventIds = []) {
     await this.col(C.visits).updateOne(
       { user_id: userId, match_id: matchId },
-      { $set: { replay_step: replayStep, viewed_at: at } },
+      { $set: { replay_step: replayStep, viewed_at: at, event_ids: eventIds } },
       { upsert: true },
     );
   }

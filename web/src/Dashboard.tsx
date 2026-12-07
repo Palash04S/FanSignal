@@ -31,6 +31,9 @@ export function SignalItem({ event }: { event: Event }) {
   const { d } = useData();
   const m = d.matches.find((x) => x.id === event.match)!;
   const kind = event.kind;
+  const eventTime = m.isDemo
+    ? event.offset ? `${event.offset} min ago` : "Just now"
+    : event.clock || "Time unavailable";
   return (
     <Link
       to={"/event/" + event.id}
@@ -49,7 +52,7 @@ export function SignalItem({ event }: { event: Event }) {
         <div className="signal-type">
           {kind}
           <span>·</span>
-          <small>{event.offset ? event.offset + " min ago" : "Just now"}</small>
+          <small>{eventTime}</small>
         </div>
         <strong>{event.title}</strong>
         <div className="signal-context">
@@ -75,7 +78,8 @@ function Spotlight({ matches }: { matches: Match[] }) {
   const safeIndex = i % matches.length;
   const m = matches[safeIndex];
   const f = m.sport === "Football",
-    c = m.sport === "Cricket";
+    c = m.sport === "Cricket",
+    hasScoreSides = m.sport !== "Formula 1" && m.teams.length >= 2;
   return (
     <section
       className={"spotlight " + (f ? "football" : c ? "cricket" : "formula")}
@@ -127,25 +131,27 @@ function Spotlight({ matches }: { matches: Match[] }) {
             {m.venue}
           </div>
         </div>
-        <div className="hero-score">
-          <div className="score-side">
-            <Crest team={m.teams[0]} size={54} />
-            <b>{m.teams[0].short}</b>
+        {hasScoreSides && (
+          <div className="hero-score">
+            <div className="score-side">
+              <Crest team={m.teams[0]} size={54} />
+              <b>{m.teams[0].short}</b>
+            </div>
+            <div className="score-core">
+              <span className="live-clock">
+                <i />
+                {m.clock}
+              </span>
+              <strong className={f ? "" : "small-score"}>
+                {m.scores[0]} <em>–</em> {m.scores[1]}
+              </strong>
+            </div>
+            <div className="score-side">
+              <Crest team={m.teams[1]} size={54} />
+              <b>{m.teams[1].short}</b>
+            </div>
           </div>
-          <div className="score-core">
-            <span className="live-clock">
-              <i />
-              {m.clock}
-            </span>
-            <strong className={f ? "" : "small-score"}>
-              {m.scores[0]} <em>–</em> {m.scores[1]}
-            </strong>
-          </div>
-          <div className="score-side">
-            <Crest team={m.teams[1]} size={54} />
-            <b>{m.teams[1].short}</b>
-          </div>
-        </div>
+        )}
       </div>
       <div className="hero-bottom">
         <Link className="primary" to={"/match/" + m.id}>

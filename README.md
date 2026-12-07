@@ -166,6 +166,7 @@ Sign in on the first screen, or choose **Create account** if you are new. After 
 | `AI_TIMEOUT_MS` | `45000` | Timeout for AI provider requests in milliseconds |
 | `DATA_MODE` | `live` | `live` uses provider-backed data; `demo` retains the scripted replay catalogue |
 | `F1_SEASON` | `2024` | Historical Formula 1 season used when the provider free plan blocks current seasons |
+| `FOOTBALL_SEASON` | Current UTC year | First API-Football player-stat season to try; if no statistics are available, FanSignal checks the previous four seasons. Set this to a season enabled by your provider plan. |
 | `API_FOOTBALL_KEY` | (empty) | Enables API-Football fixtures, events and match details |
 | `API_F1_KEY` | (empty) | API-Sports Formula 1 key; falls back to `API_FOOTBALL_KEY` |
 | `CRICAPI_KEY` | (empty) | Enables CricAPI cricket matches |
@@ -174,7 +175,7 @@ Sign in on the first screen, or choose **Create account** if you are new. After 
 | `PROVIDER_CACHE_SECONDS` | `300` | How long provider results are cached in MongoDB |
 | `WEB_DIST` | `../web/dist` | Folder of the built frontend that the server serves |
 
-> **Check the AI model names before you rely on them.** Model names and availability change often. The server defaults to `gemini-3.8-flash` and upgrades retired Gemini 2.0 Flash settings automatically. If Gemini returns 404 for a configured model, FanSignal lists models available to that key and retries with one supporting `generateContent`. Confirm that any custom `OPENAI_MODEL` or `GEMINI_MODEL` is still offered in the provider's current documentation. Match Assistant shows a safe, actionable error when a provider call fails; details are recorded in `ai_interactions`.
+> **Check the AI model names before you rely on them.** Model names and availability change often. The server defaults to `gemini-3.8-flash` and upgrades retired Gemini 2.0 Flash settings automatically. If Gemini returns 404 for a configured model, FanSignal lists models available to that key and retries with one supporting `generateContent`. Confirm that any custom `OPENAI_MODEL` or `GEMINI_MODEL` is still offered in the provider's current documentation. Match Assistant shows provider-grounded facts if AI is unavailable and identifies invalid credentials in its source label; details are recorded in `ai_interactions`.
 
 ### How the AI explanation stays grounded
 
@@ -188,8 +189,11 @@ Sign in on the first screen, or choose **Create account** if you are new. After 
 
 **Profile & settings â†’ Data sources** fetches real provider data, kept separate from the demo matchday. The data never mixes into the demo matchday.
 
-- **OpenF1** (2024 race sessions) needs no key. OpenF1 may restrict its archive while a live session is running.
+- **API-Sports Formula 1** uses the configured `F1_SEASON` (2024 by default) and needs `API_F1_KEY` or `API_FOOTBALL_KEY`.
+- **API-Sports Formula 1** race rankings supply race classification, driver positions and points.
+- **OpenF1** supplies archived race-control and pit-stop events for Formula 1 timelines and does not require an API key.
 - **API-Football** needs `API_FOOTBALL_KEY` and **Sportmonks** needs `SPORTMONKS_TOKEN`. Without a key the app says so; it does not show fake data.
+- In the live player directory, football squads load when you open a team's page, and football profiles fetch season statistics on demand. Formula 1 drivers load from API-Sports rankings, and cricket players can be searched by name with `CRICAPI_KEY`. Free cricket player profiles may not include team assignments or performance statistics.
 
 Free plans differ in coverage, rate limits and live access. Check each provider's current plan before a demo.
 
@@ -207,7 +211,7 @@ Free plans differ in coverage, rate limits and live access. Check each provider'
 | `user_sessions` | Hashed login sessions with expiry | TTL on `expires_at` |
 | `user_followed_matches` | Followed matches | unique `user_id + match_id` |
 | `user_favourite_players` | Favourite players | unique `user_id + player_id` |
-| `match_visits` | Last viewed time for each match (powers Catch Me Up) | unique `user_id + match_id` |
+| `match_visits` | Last viewed time, replay position and event snapshot for each match (powers Catch Me Up) | unique `user_id + match_id` |
 | `scenarios` | Each What If run: actual and hypothetical state stored separately | `user_id + created_at` |
 | `recaps` | Generated recaps and the events they included | `user_id + created_at` |
 | `ai_interactions` | AI requests, responses, validation failures | `context_type + context_id + facts_key`; `user_id` |
@@ -253,7 +257,7 @@ All endpoints are under `/api` and return JSON. Errors look like `{ "detail": "â
 | GET | `/matches/:id` | One match with its events, players and scenarios |
 | GET | `/signals?sport=&level=` | Ranked signals and counts for each level |
 | GET | `/players?q=&sport=&team=` | Player search (accent-insensitive) |
-| GET | `/players/:id` | Player and the events they were involved in |
+| GET | `/players/:id` | Player, available current-season football statistics, and their events |
 | GET | `/teams?sport=` | Team directory |
 | GET | `/scenarios/history` | Your saved What If runs |
 | GET | `/recaps/history` | Your generated recaps |
@@ -280,7 +284,7 @@ New intelligence endpoints:
 
 | Method | Path | Description |
 | --- | --- | --- |
-| GET | `/matches/:id/details` | Cached football events, statistics, lineups and player detail |
+| GET | `/matches/:id/details` | Cached football events, statistics, lineups and player detail; F1 race timeline and classification |
 | POST | `/matches/:id/simulate` | Reproducible Poisson/Monte Carlo football simulation |
 | POST | `/matches/:id/chat` | Grounded match-specific Gemini assistant |
 
@@ -310,8 +314,10 @@ Example on **Render** (Web Service):
 
 - Build command: `npm run setup && npm run build`
 - Start command: `npm start`
-- Environment: `MONGODB_URI`, `TRUST_PROXY=true`, and any optional keys
+- Environment: `MONGODB_URI`, `TRUST_PROXY=true`, `DATA_MODE=live`, and the provider keys for the sports you want enabled (`API_FOOTBALL_KEY`, `CRICAPI_KEY` or `SPORTMONKS_TOKEN`; `API_F1_KEY` is optional if `API_FOOTBALL_KEY` also grants Formula 1 access)
 - In Atlas Network Access, allow the host's outbound IPs (or `0.0.0.0/0` for a short demo)
+
+If the service was initially configured with `DATA_MODE=demo`, change it to `live` in Render's environment settings and redeploy. Keep provider keys in Render's secret environment variables; never commit them. A live mode without provider keys will not fall back to demo fixtures.
 
 Hosting the frontend separately, for example on Vercel, would need frontend changes: an API base URL, `credentials: "include"` and a `SameSite=None; Secure` cookie.
 

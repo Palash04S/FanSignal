@@ -13,6 +13,8 @@ export type Team = {
   image: string;
   colour: string;
   providerTeamId?: string | null;
+  sport?: string;
+  competition?: string;
 };
 export type DirectoryTeam = Team & { sport: string; competition: string };
 export type Match = {
@@ -51,6 +53,8 @@ export type Player = {
   name: string;
   sport: string;
   team: Team;
+  country?: string | null;
+  teamKnown?: boolean;
   role: string;
   stats: Record<string, number | string>;
   form: number[];
@@ -93,7 +97,17 @@ export type Data = {
   mode: "Live" | "Demo";
   data: {
     mode: "Live" | "Demo";
-    sources: Record<string, { source: string; freshness: string; fetchedAt: string | null; historical: boolean; error?: string; count: number }>;
+    sources: Record<string, {
+      source: string;
+      freshness: string;
+      fetchedAt: string | null;
+      historical: boolean;
+      error?: string;
+      playerError?: string;
+      playerCount?: number;
+      playersFetchedAt?: string | null;
+      count: number;
+    }>;
     refreshedAt: string | null;
   };
 };
@@ -200,6 +214,20 @@ export function directorySearch(query: string, ...fields: string[]) {
       .replaceAll("ı", "i");
   return normalise(fields.join(" ")).includes(normalise(query));
 }
+export function teamDirectoryKey(team: Team) {
+  const sport = team.sport?.trim().toLowerCase() || "";
+  const providerId = team.providerTeamId?.trim().toLowerCase();
+  const name = team.name.trim().toLowerCase();
+  return `${sport}:${providerId || name}`;
+}
+export function sameTeam(a: Team, b: Team) {
+  const sameSport = !a.sport || !b.sport || a.sport.toLowerCase() === b.sport.toLowerCase();
+  if (!sameSport) return false;
+  if (a.providerTeamId && b.providerTeamId) {
+    return a.providerTeamId.toLowerCase() === b.providerTeamId.toLowerCase();
+  }
+  return a.short.toLowerCase() === b.short.toLowerCase();
+}
 export function teamUrl(team: Team) {
-  return "/players/teams/" + team.short.toLowerCase();
+  return "/players/teams/" + encodeURIComponent(teamDirectoryKey(team));
 }

@@ -20,7 +20,15 @@ export function createApp({ repo, config, aiCall } = {}) {
   // Serve the built React app (web/dist). The app uses hash routing,
   // so no server-side route fallback is needed.
   if (config.webDist && fs.existsSync(config.webDist)) {
-    app.use(express.static(config.webDist, { index: "index.html", maxAge: "1h" }));
+    app.use(express.static(config.webDist, {
+      index: "index.html",
+      maxAge: "1h",
+      setHeaders(res, filePath) {
+        if (filePath.toLowerCase().endsWith("index.html")) {
+          res.setHeader("Cache-Control", "no-cache, must-revalidate");
+        }
+      },
+    }));
   } else {
     app.get("/", (req, res) =>
       res

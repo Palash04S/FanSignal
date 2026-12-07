@@ -1159,6 +1159,126 @@ select {
 .inset p {
   font-size: 13px;
 }
+.f1-results-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+.f1-results-heading h2 {
+  margin: 4px 0 0;
+}
+.f1-results-heading > small {
+  color: var(--muted);
+  font-size: 11px;
+  text-align: right;
+}
+.f1-results-count {
+  margin: 20px 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.f1-podium {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-areas: "second winner third";
+  gap: 12px;
+  align-items: stretch;
+  margin: 14px 0 26px;
+}
+.f1-podium-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: linear-gradient(145deg, #24292c, #1a1e20);
+}
+.f1-podium-card--winner {
+  grid-area: winner;
+  border-color: #718e42;
+  background: linear-gradient(145deg, #303a29, #1d221c);
+}
+.f1-podium-card--second {
+  grid-area: second;
+}
+.f1-podium-card--third {
+  grid-area: third;
+}
+.f1-podium-position {
+  color: var(--lime);
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.1em;
+}
+.f1-podium-driver {
+  overflow-wrap: anywhere;
+  font-size: 16px;
+}
+.f1-podium-team {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.f1-podium-points {
+  margin-top: auto;
+  padding-top: 5px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.f1-classification-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.f1-classification {
+  width: 100%;
+  min-width: 540px;
+  border-collapse: collapse;
+  text-align: left;
+}
+.f1-classification th {
+  padding: 11px 13px;
+  background: #22272a;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.f1-classification td {
+  padding: 11px 13px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.f1-classification tbody tr:hover {
+  background: #202426;
+}
+.f1-classification-position {
+  color: var(--lime);
+  font-weight: 700;
+}
+.f1-classification td:nth-child(3),
+.f1-classification th:nth-child(3),
+.f1-classification td:nth-child(4),
+.f1-classification th:nth-child(4) {
+  text-align: right;
+  white-space: nowrap;
+}
+.f1-classification td small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.f1-points-note {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
 .lab-info {
   border-color: #4a4156;
   background: #24222c;
@@ -1763,6 +1883,20 @@ dialog::backdrop {
   }
 }
 @media (max-width: 530px) {
+  .f1-podium {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "winner"
+      "second"
+      "third";
+  }
+  .f1-results-heading {
+    flex-direction: column;
+    gap: 7px;
+  }
+  .f1-results-heading > small {
+    text-align: left;
+  }
   .today {
     display: none;
   }

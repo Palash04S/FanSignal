@@ -13,8 +13,25 @@ import { getProfile, updatePreferences, setReplay } from "../services/profile.js
 import { hashPassword, normalizeEmail, newSessionToken, hashSessionToken, verifyPassword } from "../services/auth.js";
 import { explainEvent, explainStructuredContext, chooseProvider, verifyGemini } from "../services/ai.js";
 import { simulateMatch } from "../services/intelligence.js";
-import { fetchSource, HttpError, fetchFootballTeamSquad } from "../services/providers.js";
-import { refreshLiveCatalog, footballDetailEvents, footballDetailPlayers } from "../services/liveData.js";
+import {
+  fetchSource,
+  HttpError,
+  fetchFootballTeamSquad,
+  fetchCricApiPlayerInfo,
+  searchCricApiPlayers,
+  fetchF1RaceDetails,
+  fetchF1RaceResults,
+  fetchFootballPlayerProfile,
+} from "../services/providers.js";
+import {
+  refreshLiveCatalog,
+  footballDetailEvents,
+  footballDetailPlayers,
+  footballSquadPlayers,
+  footballPlayerProfile,
+  f1DetailEvents,
+  normalizeF1RaceResults,
+} from "../services/liveData.js";
 import { fetchFootballFixtureDetails } from "../services/providers.js";
 import { clearAccountCookie, rateLimit, requireAccount, setAccountCookie } from "../middleware/http.js";
 
@@ -80,9 +97,69 @@ function normaliseSearch(value) {
     .replaceAll("ı", "i");
 }
 
+function assistantFallbackText(question, match, timeline) {
+  const prompt = question.toLowerCase();
+  const latest = timeline[0];
+  if (match.sport === "Formula 1") {
+    const status = [match.status, match.clock].filter(Boolean).join(" · ");
+    const latestText = latest
+      ? ` Latest recorded update: ${latest.title}${latest.clock ? ` at ${latest.clock}` : ""}.`
+      : " No race timeline updates are currently loaded.";
+    return `${match.teams?.[0]?.name || "This race"}${status ? ` (${status})` : ""}.${latestText} Race classification is shown when provider results are available.`;
+  }
+
+  const [home, away] = match.teams || [];
+  const [homeScore, awayScore] = match.scores || [];
+  const scoreText = home && away && homeScore != null && awayScore != null
+    ? `${home.name} ${homeScore}–${awayScore} ${away.name}`
+    : "The current score is not available in the loaded match data";
+  const status = [match.status, match.clock].filter(Boolean).join(" · ");
+  const latestText = latest
+    ? `Latest recorded event: ${latest.title}${latest.clock ? ` at ${latest.clock}` : ""}${latest.body ? ` — ${latest.body}` : ""}.`
+    : "No key timeline event is currently loaded.";
+  if (/predict|next goal|who will win|will .* win/.test(prompt)) {
+    return `I can't predict the result. Current score: ${scoreText}.${status ? ` Match status: ${status}.` : ""} ${latestText}`;
+  }
+  return `Current score: ${scoreText}.${status ? ` Match status: ${status}.` : ""} ${latestText}`;
+}
+
+function recapFallbackText(match, events) {
+  const developments = events.slice(-3).map((event) =>
+    `${event.title}${event.clock ? ` at ${event.clock}` : ""}`,
+  ).join("; ");
+  if (match.sport === "Formula 1") {
+    return `${match.teams?.[0]?.name || "This race"} is marked ${match.status.toLowerCase()}. Key recorded developments: ${developments}.`;
+  }
+  const [home, away] = match.teams || [];
+  const [homeScore, awayScore] = match.scores || [];
+  const score = home && away && homeScore != null && awayScore != null
+    ? `${home.name} ${homeScore}–${awayScore} ${away.name}`
+    : "score unavailable";
+  return `Current score: ${score}. Key recorded developments: ${developments}.`;
+}
+
 export function createApiRouter({ repo, config, aiCall }) {
   const router = Router();
   const weights = config.priorityWeights;
+  const liveRefreshIntervalMs = 60_000;
+  let liveRefreshAt = 0;
+  let cachedLiveMetadata = null;
+  let liveRefreshPromise = null;
+
+  async function getLiveMetadata() {
+    if (liveRefreshPromise) return liveRefreshPromise;
+    if (Date.now() - liveRefreshAt < liveRefreshIntervalMs) return cachedLiveMetadata;
+    liveRefreshPromise = refreshLiveCatalog(repo, config)
+      .then((metadata) => {
+        cachedLiveMetadata = metadata;
+        liveRefreshAt = Date.now();
+        return metadata;
+      })
+      .finally(() => {
+        liveRefreshPromise = null;
+      });
+    return liveRefreshPromise;
+  }
 
   router.get("/auth/options", async (req, res) => {
     const catalog = await repo.loadCatalog(config.dataMode);
@@ -191,7 +268,7 @@ export function createApiRouter({ repo, config, aiCall }) {
   async function load(userId) {
     let liveMetadata = null;
     if (config.dataMode === "live") {
-      liveMetadata = await refreshLiveCatalog(repo, config);
+      liveMetadata = await getLiveMetadata();
     }
     const [catalog, profile] = await Promise.all([
       repo.loadCatalog(config.dataMode),
@@ -247,7 +324,10 @@ export function createApiRouter({ repo, config, aiCall }) {
     const catalog = await repo.loadCatalog();
     if (!catalog.matches.some((m) => m.id === req.params.mid)) throw new HttpError(404, "Unknown match");
     const profile = await getProfile(repo, req.userId);
-    await repo.upsertVisit(req.userId, req.params.mid, profile.replay, new Date());
+    const eventIds = catalog.events
+      .filter((event) => event.match === req.params.mid)
+      .map((event) => event.id);
+    await repo.upsertVisit(req.userId, req.params.mid, profile.replay, new Date(), eventIds);
     res.json(await getProfile(repo, req.userId));
   });
 
@@ -287,6 +367,10 @@ export function createApiRouter({ repo, config, aiCall }) {
           limitation: "Summarize only the retrieved developments.",
         },
         call: aiCall,
+         fallbackText: recapFallbackText(match, result.events),
+         fallbackSource: "Rule-based live recap",
+         source: "AI-generated live match recap",
+         detailedErrors: true,
       });
     }
     res.json({ events: result.events, visited: result.visited, scope, aiRecap });
@@ -426,10 +510,13 @@ export function createApiRouter({ repo, config, aiCall }) {
     const { matches, events, players } = await load(req.userId);
     const match = matches.find((m) => m.id === req.params.id);
     if (!match) throw new HttpError(404, "Unknown match");
+    const matchEvents = events
+      .filter((e) => e.match === match.id)
+      .sort((a, b) => (a.offset ?? Number.POSITIVE_INFINITY) - (b.offset ?? Number.POSITIVE_INFINITY));
     const facts = {
       match: { teams: match.teams, competition: match.league, score: match.scores, status: match.status, minute: match.clock, venue: match.venue },
-      timeline: events.filter((e) => e.match === match.id).slice(-12),
-      smartSignals: events.filter((e) => e.match === match.id).sort((a, b) => b.priority - a.priority).slice(0, 6).map((e) => ({ title: e.title, kind: e.kind, priority: e.priority, factors: e.factors })),
+      timeline: matchEvents.slice(0, 12),
+      smartSignals: matchEvents.slice().sort((a, b) => b.priority - a.priority).slice(0, 6).map((e) => ({ title: e.title, kind: e.kind, priority: e.priority, factors: e.factors })),
       players: players.filter((p) => match.teamCodes.includes(p.team.short)).slice(0, 20).map((player) => ({
         name: player.name,
         role: player.role,
@@ -447,7 +534,7 @@ export function createApiRouter({ repo, config, aiCall }) {
         "You are a match assistant for a sports fan app. Answer the user's match-specific question directly in two to four concise sentences. " +
         "Use only the supplied JSON facts; do not invent players, statistics, tactics, events or context. " +
         "If the facts do not contain the answer, say what information is missing. Do not claim hypothetical outcomes are certain.",
-      fallbackText: "I couldn't generate a validated AI answer just now. Check the server AI provider configuration and try again.",
+      fallbackText: assistantFallbackText(question, match, facts.timeline),
       fallbackSource: "AI unavailable · rule-based fallback",
       source: "AI match assistant · retrieved match context",
       minLength: 3,
@@ -488,27 +575,13 @@ export function createApiRouter({ repo, config, aiCall }) {
 
   router.get("/teams/:id/squad", async (req, res) => {
     const catalog = await repo.loadCatalog(config.dataMode);
-    const team = catalog.teams.find((t) => t.short === req.params.id || t.providerTeamId === req.params.id);
+    const team = catalog.teams.find((t) => t.providerTeamId === req.params.id)
+      || catalog.teams.find((t) => t.short === req.params.id);
     if (!team) throw new HttpError(404, "Unknown team");
+    if (team.sport !== "Football") throw new HttpError(422, "Live player squads are not available for this sport");
     if (!team.providerTeamId) throw new HttpError(422, "Provider team ID unavailable");
     const result = await fetchFootballTeamSquad(repo, team.providerTeamId, config.providers);
-    const normalized = [];
-    for (const group of Array.isArray(result.squad) ? result.squad : []) {
-      for (const entry of Array.isArray(group.players) ? group.players : []) {
-        normalized.push({
-          id: `football-player-${entry.id}`,
-          providerPlayerId: String(entry.id),
-          providerTeamId: String(team.providerTeamId),
-          name: String(entry.name || "Unknown player"),
-          sport: "Football",
-          teamName: team.name,
-          role: String(entry.position || ""),
-          image: String(entry.photo || ""),
-          stats: {},
-          partial: false,
-        });
-      }
-    }
+    const normalized = footballSquadPlayers(team, result.squad);
     await repo.replaceLiveMatchPlayers(null, normalized);
     res.json({ team, players: normalized, source: result.source, fetchedAt: result.fetchedAt, stale: Boolean(result.stale) });
   });
@@ -527,9 +600,41 @@ export function createApiRouter({ repo, config, aiCall }) {
   });
 
   router.get("/matches/:id/details", async (req, res) => {
-    const { matches } = await load(req.userId);
+    const { matches, events: currentEvents } = await load(req.userId);
     const match = matches.find((m) => m.id === req.params.id);
     if (!match) throw new HttpError(404, "Unknown match");
+    if (match.sport === "Formula 1") {
+      const raceId = match.id.replace(/^f1-\d{4}-/, "");
+      const [detailsOutcome, resultsOutcome] = await Promise.allSettled([
+        fetchF1RaceDetails(repo, match, config.providers),
+        fetchF1RaceResults(repo, raceId, config.providers),
+      ]);
+      const detailsResult = detailsOutcome.status === "fulfilled" ? detailsOutcome.value : null;
+      const resultsResult = resultsOutcome.status === "fulfilled" ? resultsOutcome.value : null;
+      const events = detailsResult
+        ? f1DetailEvents(match.id, detailsResult.details)
+        : currentEvents.filter((event) => event.match === match.id);
+      if (detailsResult) await repo.replaceLiveMatchEvents(match.id, events, detailsResult.source);
+      const providerError = (outcome) => {
+        if (outcome.status !== "rejected") return null;
+        const error = outcome.reason;
+        return error instanceof HttpError ? error.detail : String(error?.message || "Provider request failed.");
+      };
+      res.json({
+        match,
+        events,
+        details: detailsResult?.details || {},
+        source: detailsResult?.source || null,
+        fetchedAt: detailsResult?.fetchedAt || null,
+        stale: Boolean(detailsResult?.stale),
+        detailsError: providerError(detailsOutcome),
+        raceResults: normalizeF1RaceResults(resultsResult?.items),
+        raceResultsSource: resultsResult?.source || null,
+        raceResultsFetchedAt: resultsResult?.fetchedAt || null,
+        raceResultsError: providerError(resultsOutcome),
+      });
+      return;
+    }
     if (match.sport !== "Football") {
       res.json({ match, events: [], details: {}, freshness: "Provider details unavailable" });
       return;
@@ -538,6 +643,26 @@ export function createApiRouter({ repo, config, aiCall }) {
     const result = await fetchFootballFixtureDetails(repo, fixtureId, config.providers);
     const events = footballDetailEvents(match.id, result.details);
     const players = footballDetailPlayers(match.id, result.details);
+    const coveredTeamIds = new Set(players.map((player) => player.providerTeamId).filter(Boolean));
+    const missingTeams = match.teams.filter((team) =>
+      team.providerTeamId && !coveredTeamIds.has(team.providerTeamId),
+    );
+    const squadOutcomes = await Promise.allSettled(missingTeams.map((team) =>
+      fetchFootballTeamSquad(repo, team.providerTeamId, config.providers),
+    ));
+    let playerError = null;
+    for (const [index, outcome] of squadOutcomes.entries()) {
+      if (outcome.status === "fulfilled") {
+        players.push(...footballSquadPlayers(missingTeams[index], outcome.value.squad));
+      } else {
+        const error = outcome.reason;
+        if (!(error instanceof HttpError)) throw error;
+        playerError = [playerError, error.detail].filter(Boolean).join(" ");
+      }
+    }
+    if (!players.length && !playerError) {
+      playerError = "No player lineup or squad is available from the current provider feed.";
+    }
     await repo.replaceLiveMatchEvents(match.id, events);
     await repo.replaceLiveMatchPlayers(match.id, players);
     res.json({
@@ -547,6 +672,8 @@ export function createApiRouter({ repo, config, aiCall }) {
       source: result.source,
       fetchedAt: result.fetchedAt,
       stale: Boolean(result.stale),
+      detailsError: Object.values(result.errors || {}).filter(Boolean).join(" ") || null,
+      playerError,
     });
   });
 
@@ -577,7 +704,7 @@ export function createApiRouter({ repo, config, aiCall }) {
   });
 
   router.get("/players", async (req, res) => {
-    const catalog = await repo.loadCatalog();
+    const catalog = await repo.loadCatalog(config.dataMode);
     const q = normaliseSearch(req.query.q);
     const { sport, team } = req.query;
     res.json({
@@ -590,15 +717,115 @@ export function createApiRouter({ repo, config, aiCall }) {
     });
   });
 
+  router.get("/players/search", rateLimit(config.rateLimitPerMinute), async (req, res) => {
+    if (config.dataMode !== "live") throw new HttpError(409, "Provider player search is available in Live mode only.");
+    const result = await searchCricApiPlayers(repo, req.query.q, config.providers);
+    res.json({
+      players: result.items
+        .filter((player) => player?.id && player?.name)
+        .map((player) => ({
+          id: `cricket-player-${player.id}`,
+          providerPlayerId: String(player.id),
+          name: String(player.name),
+          sport: "Cricket",
+          team: {
+            name: "Team not supplied by the free player feed",
+            short: "N/A",
+            image: "",
+            colour: "#7CFF4F",
+            sport: "Cricket",
+          },
+          country: typeof player.country === "string" ? player.country : null,
+          teamKnown: false,
+          role: "Cricket player",
+          stats: {},
+          form: [],
+          image: null,
+          partial: true,
+        })),
+      source: result.source,
+      fetchedAt: result.fetchedAt,
+      stale: Boolean(result.stale),
+    });
+  });
+
+  router.get("/players/cricket/:id", rateLimit(config.rateLimitPerMinute), async (req, res) => {
+    if (config.dataMode !== "live") throw new HttpError(409, "Provider player profiles are available in Live mode only.");
+    const result = await fetchCricApiPlayerInfo(repo, req.params.id, config.providers);
+    const raw = result.player;
+    const stats = Object.fromEntries(
+      Object.entries({
+        "Date of birth": raw.dateOfBirth,
+        "Batting style": raw.battingStyle,
+        "Bowling style": raw.bowlingStyle,
+        "Place of birth": raw.placeOfBirth,
+        Country: raw.country,
+      }).filter(([, value]) => value !== null && value !== undefined && value !== ""),
+    );
+    res.json({
+      player: {
+        id: `cricket-player-${raw.id || req.params.id}`,
+        providerPlayerId: String(raw.id || req.params.id),
+        name: String(raw.name || "Unknown player"),
+        sport: "Cricket",
+        team: {
+          name: "Team not supplied by the free player feed",
+          short: "N/A",
+          image: "",
+          colour: "#7CFF4F",
+          sport: "Cricket",
+        },
+        country: typeof raw.country === "string" ? raw.country : null,
+        teamKnown: false,
+        role: String(raw.role || "Cricket player"),
+        stats,
+        form: [],
+        image: null,
+        partial: true,
+      },
+      source: result.source,
+      fetchedAt: result.fetchedAt,
+      stale: Boolean(result.stale),
+    });
+  });
+
   router.get("/players/:id", async (req, res) => {
-    const { events, players } = await load(req.userId);
+    const catalog = await repo.loadCatalog(config.dataMode);
+    const profile = await getProfile(repo, req.userId);
+    const { events } = snapshot(catalog, profile, weights);
+    const players = apiPlayers(catalog);
     const player = players.find((p) => p.id === req.params.id);
     if (!player) throw new HttpError(404, "Unknown player");
-    res.json({ player, events: events.filter((e) => e.player === player.id) });
+    let detailedPlayer = player;
+    let profileError = null;
+    let source = null;
+    let fetchedAt = null;
+    let stale = false;
+    if (config.dataMode === "live" && player.sport === "Football" && player.team.providerTeamId) {
+      try {
+        const result = await fetchFootballPlayerProfile(repo, player.id.replace(/^football-player-/, ""), config.providers);
+        detailedPlayer = footballPlayerProfile(player, result.items) || player;
+        source = result.source;
+        fetchedAt = result.fetchedAt || null;
+        stale = Boolean(result.stale);
+        if (detailedPlayer === player) profileError = "API-Football returned no usable profile for this player.";
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error;
+        profileError = error.detail;
+      }
+    }
+    res.json({
+      player: detailedPlayer,
+      events: events.filter((e) => e.player === player.id),
+      profileError,
+      source,
+      fetchedAt,
+      stale,
+    });
   });
 
   router.get("/teams", async (req, res) => {
-    const catalog = await repo.loadCatalog();
+    const catalog = await repo.loadCatalog(config.dataMode);
     const { sport } = req.query;
     res.json({ teams: catalog.teams.filter((t) => !sport || t.sport === sport) });
   });

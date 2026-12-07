@@ -18,6 +18,37 @@ export const SOURCE_NAMES = {
 
 const inflight = new Map();
 
+async function cachedProviderResult(repo, key, ttlSeconds, fetcher) {
+  const cached = await repo.getProviderCache(key);
+  if (cached) return cached;
+  const inflightKey = `cached:${key}`;
+  if (!inflight.has(inflightKey)) {
+    inflight.set(inflightKey, (async () => {
+      try {
+        const result = {
+          ...(await fetcher()),
+          fetchedAt: new Date().toISOString(),
+          stale: false,
+        };
+        await repo.setProviderCache(key, result, ttlSeconds);
+        return result;
+      } catch (err) {
+        const stale = await repo.getProviderCacheAny?.(key);
+        if (stale) return { ...stale, stale: true };
+        if (err instanceof HttpError) throw err;
+        if (err.name === "TimeoutError" || err.name === "AbortError") {
+          throw new HttpError(503, "The sports provider took too long to respond.");
+        }
+        console.error("[providers] cached request failed:", err.name);
+        throw new HttpError(503, "The sports provider is currently unavailable.");
+      } finally {
+        inflight.delete(inflightKey);
+      }
+    })());
+  }
+  return inflight.get(inflightKey);
+}
+
 // --------------------------------------------------
 // Common helper functions
 // --------------------------------------------------
@@ -205,9 +236,138 @@ async function fetchFormula1(cfg) {
   }));
 }
 
+export async function fetchF1DriverRankings(repo, cfg) {
+  const apiKey = cfg.apiF1Key || cfg.apiFootballKey;
+  if (!apiKey) throw new HttpError(409, "No Formula 1 API key configured.");
+  const season = cfg.f1Season || 2024;
+  return cachedProviderResult(repo, `f1-driver-rankings:${season}`, 86400, async () => {
+    const r = await getJson(
+      `https://v1.formula-1.api-sports.io/rankings/drivers?season=${season}`,
+      { headers: { "x-apisports-key": apiKey } },
+      cfg.timeoutMs,
+    );
+    return {
+      source: "API-Sports Formula 1",
+      season,
+      items: validateApiSports(r, "API-Sports Formula 1"),
+    };
+  });
+}
+
+async function fetchOpenF1(endpoint, params, timeoutMs) {
+  const query = new URLSearchParams(params);
+  const response = await getJson(`https://api.openf1.org/v1/${endpoint}?${query}`, {}, timeoutMs);
+  if (response.status === 429) throw new HttpError(429, "OpenF1 request limit reached.");
+  if (!response.ok) throw new HttpError(503, `OpenF1 HTTP ${response.status}`);
+  return response.data;
+}
+
+function normalizeRaceName(value) {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/grand prix/g, "")
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+export async function fetchF1RaceDetails(repo, match, cfg) {
+  const season = Number(match.id.match(/^f1-(\d{4})-/)?.[1] || cfg.f1Season || 2024);
+  return cachedProviderResult(repo, `openf1-race-details:${match.id}`, 86400, async () => {
+    const { sessions } = await cachedProviderResult(repo, `openf1-race-sessions:${season}`, 86400, async () => ({
+      source: "OpenF1",
+      sessions: await fetchOpenF1("sessions", { year: String(season), session_name: "Race" }, cfg.timeoutMs),
+    }));
+    if (!Array.isArray(sessions)) throw new HttpError(503, "OpenF1 returned an unexpected session list.");
+
+    const raceName = normalizeRaceName(match.league);
+    const circuitName = normalizeRaceName(match.venue);
+    const session = sessions.find((item) => normalizeRaceName(item.meeting_name) === raceName)
+      || sessions.find((item) =>
+        normalizeRaceName(item.circuit_short_name) === circuitName
+        || normalizeRaceName(item.circuit_name) === circuitName,
+      );
+    if (!session?.session_key) {
+      throw new HttpError(404, "OpenF1 has no archived race session for this event.");
+    }
+
+    const params = { session_key: String(session.session_key) };
+    const [raceControl, pitStops] = await Promise.all([
+      fetchOpenF1("race_control", params, cfg.timeoutMs),
+      fetchOpenF1("pit", params, cfg.timeoutMs),
+    ]);
+    if (!Array.isArray(raceControl) || !Array.isArray(pitStops)) {
+      throw new HttpError(503, "OpenF1 returned an unexpected race event list.");
+    }
+    return {
+      source: "OpenF1",
+      session,
+      details: { raceControl, pitStops, sessionStart: session.date_start || null },
+    };
+  });
+}
+
+export async function fetchF1RaceResults(repo, raceId, cfg) {
+  const apiKey = cfg.apiF1Key || cfg.apiFootballKey;
+  if (!apiKey) throw new HttpError(409, "No Formula 1 API key configured.");
+  if (!/^\d+$/.test(String(raceId || ""))) throw new HttpError(422, "A valid Formula 1 race ID is required.");
+  return cachedProviderResult(repo, `f1-race-results:${raceId}`, 86400, async () => {
+    const r = await getJson(
+      `https://v1.formula-1.api-sports.io/rankings/races?race=${encodeURIComponent(raceId)}`,
+      { headers: { "x-apisports-key": apiKey } },
+      cfg.timeoutMs,
+    );
+    return {
+      source: "API-Sports Formula 1",
+      raceId: String(raceId),
+      items: validateApiSports(r, "API-Sports Formula 1"),
+    };
+  });
+}
+
 // --------------------------------------------------
 // Cricket - CricAPI
 // --------------------------------------------------
+
+async function fetchCricApiData(endpoint, params, cfg) {
+  if (!cfg.cricApiKey) throw new HttpError(409, "No CricAPI key configured.");
+  const query = new URLSearchParams({
+    apikey: cfg.cricApiKey,
+    offset: "0",
+    ...params,
+  });
+  const r = await getJson(`https://api.cricapi.com/v1/${endpoint}?${query}`, {}, cfg.timeoutMs);
+  if (r.status === 429) throw new HttpError(429, "CricAPI request limit reached.");
+  if (!r.ok) throw new HttpError(503, `CricAPI HTTP ${r.status}`);
+  if (r.data?.status !== "success") {
+    throw new HttpError(503, r.data?.message || "CricAPI could not supply player data.");
+  }
+  return r.data.data;
+}
+
+export async function searchCricApiPlayers(repo, search, cfg) {
+  const query = String(search || "").trim();
+  if (query.length < 2) throw new HttpError(400, "Search for at least two characters.");
+  if (query.length > 80) throw new HttpError(400, "Player search is too long.");
+  const key = `cricket-player-search:${query.toLowerCase()}`;
+  return cachedProviderResult(repo, key, cfg.cacheSeconds, async () => {
+    const items = await fetchCricApiData("players", { search: query }, cfg);
+    if (!Array.isArray(items)) throw new HttpError(503, "CricAPI returned an unexpected player list.");
+    return { source: "CricAPI", items };
+  });
+}
+
+export async function fetchCricApiPlayerInfo(repo, playerId, cfg) {
+  if (!/^[A-Za-z0-9-]{8,100}$/.test(String(playerId || ""))) {
+    throw new HttpError(400, "Invalid CricAPI player ID.");
+  }
+  const key = `cricket-player-info:${playerId}`;
+  return cachedProviderResult(repo, key, 86400, async () => {
+    const player = await fetchCricApiData("players_info", { id: String(playerId) }, cfg);
+    if (!player || typeof player !== "object" || Array.isArray(player)) {
+      throw new HttpError(503, "CricAPI returned an unexpected player profile.");
+    }
+    return { source: "CricAPI", player };
+  });
+}
 
 async function fetchCricApi(cfg) {
   const url =
@@ -440,29 +600,68 @@ export async function fetchFootballTeamSquad(repo, teamId, cfg) {
   if (!cfg.apiFootballKey) throw new HttpError(409, "No API-Football key configured.");
   if (!teamId) throw new HttpError(422, "A team ID is required.");
   const key = `football-team-squad:${teamId}`;
-  const cached = await repo.getProviderCache(key);
-  if (cached) return cached;
-  const inflightKey = `squad:${key}`;
-  if (!inflight.has(inflightKey)) {
-    inflight.set(inflightKey, (async () => {
+  return cachedProviderResult(repo, key, 86400, async () => {
       const r = await getJson(
         `https://v3.football.api-sports.io/players/squads?team=${encodeURIComponent(teamId)}`,
         { headers: { "x-apisports-key": cfg.apiFootballKey } },
         cfg.timeoutMs,
       );
-      let squad = [];
-      try { squad = validateApiSports(r, "API-Football"); } catch (err) { if (err.status === 429) throw err; }
-      const result = { source: "API-Football", fetchedAt: new Date().toISOString(), stale: false, squad };
-      await repo.setProviderCache(key, result, cfg.cacheSeconds);
+      return { source: "API-Football", squad: validateApiSports(r, "API-Football") };
+  });
+}
+
+export async function fetchFootballPlayerProfile(repo, playerId, cfg) {
+  if (!cfg.apiFootballKey) throw new HttpError(409, "No API-Football key configured.");
+  if (!/^\d+$/.test(String(playerId || ""))) throw new HttpError(422, "A valid API-Football player ID is required.");
+  const latestSeason = Number(cfg.footballSeason || new Date().getUTCFullYear());
+  const seasonCount = 5;
+  let latestProfile = null;
+  let seasonAccessError = null;
+  const accessibleSeasons = [];
+  for (let offset = 0; offset < seasonCount; offset += 1) {
+    const season = latestSeason - offset;
+    const key = `football-player-profile:${playerId}:${season}`;
+    let result;
+    try {
+      result = await cachedProviderResult(repo, key, 86400, async () => {
+        const r = await getJson(
+          `https://v3.football.api-sports.io/players?id=${encodeURIComponent(playerId)}&season=${season}`,
+          { headers: { "x-apisports-key": cfg.apiFootballKey } },
+          cfg.timeoutMs,
+        );
+        return { source: "API-Football", season, items: validateApiSports(r, "API-Football") };
+      });
+    } catch (error) {
+      if (
+        error instanceof HttpError &&
+        /do not have access to this season|try from \d{4} to \d{4}/i.test(error.detail)
+      ) {
+        if (!seasonAccessError) seasonAccessError = error;
+        continue;
+      }
+      throw error;
+    }
+    accessibleSeasons.push(season);
+    if (!result.items.length) continue;
+    if (!latestProfile) latestProfile = result;
+    if (result.items.some((item) => Array.isArray(item.statistics) && item.statistics.length > 0)) {
       return result;
-    })().finally(() => inflight.delete(inflightKey)));
+    }
   }
-  try { return await inflight.get(inflightKey); }
-  catch (err) {
-    const stale = await repo.getProviderCacheAny?.(key);
-    if (stale) return { ...stale, stale: true };
-    throw err;
+  if (latestProfile) return latestProfile;
+  if (accessibleSeasons.length) {
+    const oldestSeason = Math.min(...accessibleSeasons);
+    const latestAccessibleSeason = Math.max(...accessibleSeasons);
+    const seasonRange = oldestSeason === latestAccessibleSeason
+      ? String(oldestSeason)
+      : `${oldestSeason}-${latestAccessibleSeason}`;
+    throw new HttpError(404, `API-Football has no player data in accessible seasons ${seasonRange}.`);
   }
+  if (seasonAccessError) throw seasonAccessError;
+  throw new HttpError(
+    404,
+    `API-Football has no player data from ${latestSeason} through ${latestSeason - seasonCount + 1}.`,
+  );
 }
 
 export async function fetchFootballFixtureDetails(repo, fixtureId, cfg) {
@@ -482,6 +681,7 @@ export async function fetchFootballFixtureDetails(repo, fixtureId, cfg) {
         ["statistics", "fixtures/statistics"],
       ];
       const details = {};
+      const errors = {};
       for (const [name, path] of endpoints) {
         const r = await getJson(
           `https://v3.football.api-sports.io/${path}?fixture=${encodeURIComponent(fixtureId)}`,
@@ -491,11 +691,21 @@ export async function fetchFootballFixtureDetails(repo, fixtureId, cfg) {
         try {
           details[name] = validateApiSports(r, "API-Football");
         } catch (err) {
-          if (err.status === 429) throw err;
+          if (
+            err.status === 429
+            || /invalid API key|access denied/i.test(err.detail || "")
+          ) throw err;
           details[name] = [];
+          errors[name] = err.detail || "Provider details are unavailable.";
         }
       }
-      const result = { source: "API-Football", fetchedAt: new Date().toISOString(), stale: false, details };
+      const result = {
+        source: "API-Football",
+        fetchedAt: new Date().toISOString(),
+        stale: false,
+        details,
+        errors,
+      };
       await repo.setProviderCache(key, result, cfg.cacheSeconds);
       return result;
     })().finally(() => inflight.delete(inflightKey)));

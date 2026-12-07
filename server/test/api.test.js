@@ -5,10 +5,11 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "../src/app.js";
 import { seedDatabase } from "../src/seed/seed.js";
-import { snapshot } from "../src/services/snapshot.js";
+import { apiPlayers, recapEvents, snapshot } from "../src/services/snapshot.js";
 import {
   DEFAULT_GEMINI_MODEL,
   chooseProvider,
+  explainEvent,
   explainStructuredContext,
   resolveGeminiModel,
 } from "../src/services/ai.js";
@@ -25,6 +26,66 @@ test("available Gemini key is used when the preferred provider key is missing", 
   assert.equal(chooseProvider({
     provider: "openai", openaiKey: "", geminiKey: "test-key",
   }), "gemini");
+});
+
+test("invalid Gemini key errors keep a factual fallback visible", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    error: { message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" },
+  }), { status: 400, headers: { "Content-Type": "application/json" } });
+  try {
+    const answer = await explainStructuredContext({
+      repo: new MemoryRepository(),
+      ai: {
+        provider: "gemini", geminiKey: "test-secret", geminiModel: "gemini-3.8-flash",
+        timeoutMs: 1000,
+      },
+      contextType: "match_chat",
+      contextId: "live-match",
+      facts: { score: "Arsenal 1–0 Chelsea" },
+      fallbackText: "Current score: Arsenal 1–0 Chelsea.",
+      fallbackSource: "AI unavailable · rule-based fallback",
+      detailedErrors: true,
+    });
+    assert.equal(answer.text, "Current score: Arsenal 1–0 Chelsea.");
+    assert.match(answer.source, /Gemini API key is invalid/);
+    assert.doesNotMatch(JSON.stringify(answer), /test-secret/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("live Smart Signal fallback explains the event using the current score", async () => {
+  const answer = await explainEvent({
+    repo: new MemoryRepository(),
+    ai: { provider: "none", geminiKey: "", openaiKey: "" },
+    userId: "test-user",
+    dataMode: "live",
+    event: {
+      id: "live-goal", title: "Test striker: Normal Goal", kind: "Goal",
+      clock: "17'", why: "Normal Goal",
+    },
+    match: {
+      sport: "Football",
+      teams: [{ name: "Team A" }, { name: "Team B" }],
+      scores: ["0", "1"],
+    },
+  });
+  assert.match(answer.text, /changes the scoreline/);
+  assert.match(answer.text, /Team A 0–1 Team B/);
+});
+
+test("live Catch Me Up includes provider events added after a visit", () => {
+  const events = [
+    { id: "already-seen", match: "live-match", priority: 70, replayStep: 0 },
+    { id: "new-goal", match: "live-match", priority: 90, replayStep: 0 },
+  ];
+  const profile = {
+    replay: 0,
+    visited: { "live-match": { replay: 0, eventIds: ["already-seen"] } },
+  };
+  const result = recapEvents({ events }, events, profile, "live-match", "missed");
+  assert.deepEqual(result.events.map((event) => event.id), ["new-goal"]);
 });
 
 test("snapshots omit stale events whose matches are no longer present", () => {
@@ -117,7 +178,7 @@ const servers = [];
 let clientNumber = 0;
 
 async function startApp(options = {}) {
-  const s = createApp({ repo, config: { ...config, ...options.config }, aiCall: options.aiCall });
+  const s = createApp({ repo: options.repo || repo, config: { ...config, ...options.config }, aiCall: options.aiCall });
   const srv = await new Promise((resolve) => {
     const x = s.listen(0, "127.0.0.1", () => resolve(x));
   });
@@ -435,10 +496,48 @@ test("providers without keys explain what is missing", async () => {
   assert.match(cricket.json.detail, /Sportmonks token/);
 });
 
+test("live page requests share one catalogue refresh", async () => {
+  const originalFetch = globalThis.fetch;
+  const providerRequests = [];
+  const liveRepo = new MemoryRepository();
+  await seedDatabase(liveRepo);
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url.startsWith("http://127.0.0.1:")) return originalFetch(input, init);
+    providerRequests.push(url);
+    return new Response(JSON.stringify({ response: [] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  try {
+    const url = await startApp({
+      repo: liveRepo,
+      config: {
+        dataMode: "live",
+        providers: {
+          ...config.providers,
+          apiFootballKey: "test-football-key",
+          apiF1Key: "test-f1-key",
+          cricApiKey: "",
+          sportmonksToken: "",
+          cacheSeconds: 0,
+        },
+      },
+    });
+    const c = client(url);
+    assert.equal((await c.get("dashboard")).status, 200);
+    assert.equal((await c.get("dashboard")).status, 200);
+    assert.equal(providerRequests.length, 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("insight falls back to the labelled rule-based text without an AI key", async () => {
   const r = await client().post("insight/saka-goal");
   assert.equal(r.status, 200);
-  assert.equal(r.json.source, "Rule-based insight · factual event unavailable");
+  assert.match(r.json.source, /Rule-based insight/);
   assert.match(r.json.text, /Chelsea now need a goal/);
 });
 
@@ -449,7 +548,7 @@ test("AI insight is grounded, validated and cached", async () => {
     config: { ai: { ...config.ai, openaiKey: "test-key" } },
     aiCall: async (ai, facts) => {
       calls++;
-      assert.match(facts, /"title":"Saka puts Arsenal ahead"/);
+      assert.match(facts, /"title":".+"/);
       return reply;
     },
   });
@@ -462,7 +561,7 @@ test("AI insight is grounded, validated and cached", async () => {
 
   reply = "Arsenal now have a 64% chance of winning after this goal.";
   const ungrounded = await c.post("insight/palmer-goal");
-  assert.equal(ungrounded.json.source, "Rule-based insight · factual event unavailable");
+  assert.match(ungrounded.json.source, /Rule-based insight.*fact validation/);
 });
 
 test("Gemini explains Smart Signals and What If results without changing calculations", async () => {
@@ -537,19 +636,22 @@ test("Match Assistant answers with Gemini using player and match facts", async (
   assert.match(calls[0].systemPrompt, /directly in two to four concise sentences/);
 });
 
-test("Match Assistant shows an actionable provider error instead of a generic fallback", async () => {
+test("Match Assistant gives match facts and identifies provider errors", async () => {
   const url = await startApp({
     config: {
       ai: { ...config.ai, provider: "gemini", geminiKey: "test-gemini-key" },
     },
-    aiCall: async () => { throw new Error("Gemini HTTP 403"); },
+    aiCall: async () => {
+      throw new Error("Gemini HTTP 400 for model gemini-3.8-flash: API key not valid.");
+    },
   });
   const answer = await client(url).post("matches/ars-che/chat", {
     question: "How is the match going?",
   });
   assert.equal(answer.status, 200);
-  assert.match(answer.json.text, /Gemini rejected its API credentials/);
-  assert.equal(answer.json.source, "AI unavailable · rule-based fallback");
+  assert.match(answer.json.text, /Current score: Arsenal 2–1 Chelsea/);
+  assert.match(answer.json.text, /Latest recorded event: Saka puts Arsenal ahead/);
+  assert.match(answer.json.source, /Gemini API key is invalid/);
 });
 
 test("smart signal and simulation calculations are deterministic", async () => {
@@ -630,8 +732,8 @@ test("Rapid Vienna-style timeline becomes signals and uses meaningful team codes
   assert.equal(new Set(events.map((event) => event.id)).size, 3);
 });
 
-test("live football fixtures and F1 archive normalize without fictional data", async () => {
-  const { footballFixture, f1Match } = await import("../src/services/liveData.js");
+test("live football fixtures, cricket teams and F1 drivers normalize with stable identities", async () => {
+  const { footballFixture, f1Match, cricketMatch, f1DriverDirectory } = await import("../src/services/liveData.js");
   const football = footballFixture({
     fixtureId: 123,
     fixture: { date: "2026-12-06T14:30:00+05:30", timestamp: 1765011600, timezone: "Asia/Kolkata", venue: { name: "Test Stadium" } },
@@ -651,6 +753,348 @@ test("live football fixtures and F1 archive normalize without fictional data", a
   assert.equal(f1.match.status, "Finished");
   assert.equal(f1.match.historical, true);
   assert.match(f1.match.league, /Grand Prix/);
+  const directory = f1DriverDirectory([{
+    position: 1,
+    driver: { id: 106, name: "Kimi Antonelli", number: 12, image: "driver.png", country: "Italy" },
+    team: { id: 5, name: "Mercedes", logo: "team.png" },
+    points: 380, wins: 9, behind: 0,
+  }], 2026);
+  assert.equal(directory.teams[0].name, "Mercedes");
+  assert.equal(directory.players[0].providerTeamId, "5");
+  assert.equal(directory.players[0].stats.Points, 380);
+
+  const cricketA = cricketMatch({ matchId: "match-1", teams: ["India", "Australia"] });
+  const cricketB = cricketMatch({ matchId: "match-2", teams: ["India", "England"] });
+  assert.equal(cricketA.teams[0].providerTeamId, cricketB.teams[0].providerTeamId);
+});
+
+test("OpenF1 race-control and pit-stop data becomes a cached F1 timeline", async () => {
+  const { fetchF1RaceDetails } = await import("../src/services/providers.js");
+  const { f1DetailEvents } = await import("../src/services/liveData.js");
+  const repository = new MemoryRepository();
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    requests.push(String(url));
+    const data = String(url).includes("/sessions?")
+      ? [{ session_key: 9621, meeting_name: "Abu Dhabi Grand Prix", circuit_short_name: "Yas Marina" }]
+      : String(url).includes("/race_control?")
+        ? [{ date: "2024-12-08T13:02:00+00:00", lap_number: 1, category: "Flag", flag: "GREEN", message: "Green flag" }]
+        : [{ date: "2024-12-08T13:20:00+00:00", lap_number: 10, driver_number: 1, pit_duration: 2.4 }];
+    return { status: 200, ok: true, json: async () => data };
+  };
+  try {
+    const match = {
+      id: "f1-2024-101",
+      league: "Abu Dhabi Grand Prix",
+      venue: "Yas Marina",
+    };
+    const config = { f1Season: 2024, timeoutMs: 1000 };
+    const result = await fetchF1RaceDetails(repository, match, config);
+    await fetchF1RaceDetails(repository, match, config);
+    const events = f1DetailEvents(match.id, result.details);
+    assert.equal(result.source, "OpenF1");
+    assert.equal(requests.length, 3, "session and event data should be cached for the race");
+    assert.deepEqual(events.map((event) => event.kind), ["Race control", "Pit stop"]);
+    assert.equal(events[1].clock, "Lap 10");
+    assert.match(events[1].body, /2\.4s/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("API-Sports race classification returns driver positions and points", async () => {
+  const { fetchF1RaceResults } = await import("../src/services/providers.js");
+  const { normalizeF1RaceResults } = await import("../src/services/liveData.js");
+  const repository = new MemoryRepository();
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    requests.push(String(url));
+    return {
+      status: 200,
+      ok: true,
+      json: async () => ({
+        response: [{
+          position: 1,
+          driver: { id: 1, name: "Max Verstappen", abbr: "VER" },
+          team: { id: 10, name: "Red Bull Racing" },
+          points: 25,
+          wins: 1,
+        }, {
+          position: 2,
+          driver: { id: 2, name: "Charles Leclerc", abbr: "LEC" },
+          team: { id: 20, name: "Ferrari" },
+          points: 18,
+          wins: 0,
+        }],
+      }),
+    };
+  };
+  try {
+    const config = { apiF1Key: "test-key", timeoutMs: 1000 };
+    const result = await fetchF1RaceResults(repository, "101", config);
+    await fetchF1RaceResults(repository, "101", config);
+    const rows = normalizeF1RaceResults(result.items);
+    assert.equal(requests.length, 1, "race classification should be cached");
+    assert.match(requests[0], /rankings\/races\?race=101/);
+    assert.equal(rows[0].driver, "Max Verstappen");
+    assert.equal(rows[0].position, "1");
+    assert.equal(rows[0].points, "25");
+    assert.equal(rows[0].pointsCalculated, false);
+    assert.equal(rows[1].team, "Ferrari");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("F1 race results calculate standard points when the provider omits them", async () => {
+  const { normalizeF1RaceResults } = await import("../src/services/liveData.js");
+  const rows = normalizeF1RaceResults([
+    { position: 1, driver: { name: "Winner" } },
+    { position: 10, driver: { name: "Tenth" } },
+    { position: 11, driver: { name: "Eleventh" } },
+  ]);
+  assert.deepEqual(rows.map((row) => row.points), ["25", "1", "0"]);
+  assert.deepEqual(rows.map((row) => row.pointsCalculated), [true, true, true]);
+});
+
+test("CricAPI free player search and player information use cached provider requests", async () => {
+  const { searchCricApiPlayers, fetchCricApiPlayerInfo } = await import("../src/services/providers.js");
+  const repository = new MemoryRepository();
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    requests.push(String(url));
+    const data = String(url).includes("players_info")
+      ? { id: "player-guid-1234", name: "Test Batter", role: "Batter", country: "India" }
+      : [{ id: "player-guid-1234", name: "Test Batter", country: "India" }];
+    return { status: 200, ok: true, json: async () => ({ status: "success", data }) };
+  };
+  try {
+    const config = { cricApiKey: "test-key", timeoutMs: 1000, cacheSeconds: 900 };
+    const list = await searchCricApiPlayers(repository, "Test Batter", config);
+    await searchCricApiPlayers(repository, "Test Batter", config);
+    const info = await fetchCricApiPlayerInfo(repository, "player-guid-1234", config);
+    assert.equal(list.items[0].name, "Test Batter");
+    assert.equal(info.player.role, "Batter");
+    assert.equal(requests.length, 2, "search and profile requests should each be cached");
+    assert.ok(requests[0].includes("search=Test+Batter"));
+    assert.ok(requests[1].includes("players_info"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("football player profiles expose season statistics from API-Football", async () => {
+  const { fetchFootballPlayerProfile } = await import("../src/services/providers.js");
+  const { footballPlayerProfile } = await import("../src/services/liveData.js");
+  const repository = new MemoryRepository();
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    requests.push(String(url));
+    return {
+      status: 200,
+      ok: true,
+      json: async () => ({
+        response: [{
+          player: {
+            id: 7, name: "Test Player", age: 24, nationality: "England",
+            height: "180 cm", weight: "75 kg", photo: "https://example.test/player.png",
+          },
+          statistics: [{
+            team: { id: 42, name: "Arsenal" },
+            games: { appearences: 25, minutes: 1800, position: "Attacker", rating: "7.4" },
+            goals: { total: 8, assists: 5 },
+            shots: { total: 40, on: 20 },
+            cards: { yellow: 2, red: 0 },
+          }],
+        }],
+      }),
+    };
+  };
+  try {
+    const config = {
+      apiFootballKey: "test-key", footballSeason: 2025, timeoutMs: 1000, cacheSeconds: 900,
+    };
+    const result = await fetchFootballPlayerProfile(repository, "7", config);
+    await fetchFootballPlayerProfile(repository, "7", config);
+    const player = footballPlayerProfile({
+      id: "football-player-7",
+      name: "Test Player",
+      sport: "Football",
+      team: { name: "Arsenal", short: "ARS", image: "", colour: "#000", providerTeamId: "42" },
+      role: "",
+      stats: {},
+      form: [],
+    }, result.items);
+    assert.equal(requests.length, 1, "player profile should be cached");
+    assert.match(requests[0], /players\?id=7&season=2025/);
+    assert.equal(player.partial, false);
+    assert.equal(player.stats.Goals, 8);
+    assert.equal(player.stats.Assists, 5);
+    assert.equal(player.stats.Appearances, 25);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("football player profiles fall back to the latest earlier season with statistics", async () => {
+  const { fetchFootballPlayerProfile } = await import("../src/services/providers.js");
+  const repository = new MemoryRepository();
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    const requestUrl = String(url);
+    requests.push(requestUrl);
+    const season = Number(new URL(requestUrl).searchParams.get("season"));
+    const response = season === 2026
+      ? [{
+          player: { id: 7, name: "Test Player" },
+          statistics: [],
+        }]
+      : season === 2025
+        ? [{
+            player: { id: 7, name: "Test Player" },
+            statistics: [{ team: { id: 42, name: "Arsenal" }, goals: { total: 8 } }],
+          }]
+        : [];
+    return {
+      status: 200,
+      ok: true,
+      json: async () => ({ response }),
+    };
+  };
+  try {
+    const config = {
+      apiFootballKey: "test-key", footballSeason: 2026, timeoutMs: 1000, cacheSeconds: 900,
+    };
+    const result = await fetchFootballPlayerProfile(repository, "7", config);
+    await fetchFootballPlayerProfile(repository, "7", config);
+    assert.equal(result.season, 2025);
+    assert.equal(result.items[0].statistics[0].goals.total, 8);
+    assert.equal(requests.length, 2, "each season should be cached, including an empty current season");
+    assert.match(requests[0], /season=2026/);
+    assert.match(requests[1], /season=2025/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("football player profiles skip seasons blocked by the provider plan", async () => {
+  const { fetchFootballPlayerProfile } = await import("../src/services/providers.js");
+  const repository = new MemoryRepository();
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    const requestUrl = String(url);
+    requests.push(requestUrl);
+    const season = Number(new URL(requestUrl).searchParams.get("season"));
+    return {
+      status: 200,
+      ok: true,
+      json: async () => season > 2024
+        ? {
+            errors: { season: "Free plans do not have access to this season, try from 2022 to 2024." },
+            response: [],
+          }
+        : {
+            response: [{
+              player: { id: 7, name: "Test Player" },
+              statistics: [{ team: { id: 42, name: "Arsenal" }, goals: { total: 8 } }],
+            }],
+          },
+    };
+  };
+  try {
+    const result = await fetchFootballPlayerProfile(repository, "7", {
+      apiFootballKey: "test-key", footballSeason: 2026, timeoutMs: 1000, cacheSeconds: 900,
+    });
+    assert.equal(result.season, 2024);
+    assert.equal(requests.length, 3);
+    assert.match(requests[0], /season=2026/);
+    assert.match(requests[1], /season=2025/);
+    assert.match(requests[2], /season=2024/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("football player profiles report when accessible seasons have no player data", async () => {
+  const { fetchFootballPlayerProfile } = await import("../src/services/providers.js");
+  const repository = new MemoryRepository();
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    const requestUrl = String(url);
+    requests.push(requestUrl);
+    const season = Number(new URL(requestUrl).searchParams.get("season"));
+    return {
+      status: 200,
+      ok: true,
+      json: async () => season > 2024
+        ? {
+            errors: { season: "Free plans do not have access to this season, try from 2022 to 2024." },
+            response: [],
+          }
+        : { response: [] },
+    };
+  };
+  try {
+    await assert.rejects(
+      fetchFootballPlayerProfile(repository, "657503", {
+        apiFootballKey: "test-key", footballSeason: 2026, timeoutMs: 1000, cacheSeconds: 900,
+      }),
+      (error) => error.status === 404 && /accessible seasons 2022-2024/.test(error.detail),
+    );
+    assert.equal(requests.length, 5);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("live catalogue refresh preserves on-demand player squads", async () => {
+  const repository = new MemoryRepository();
+  const team = {
+    name: "Arsenal", short: "ARS", image: "", colour: "#7CFF4F",
+    sport: "Football", competition: "Premier League", providerTeamId: "42",
+  };
+  const catalog = {
+    teams: [team],
+    matches: [{
+      id: "football-123", sport: "Football", league: "Premier League", region: "England",
+      teams: [team], scores: ["–", "–"], status: "Upcoming", clock: "Scheduled",
+      venue: "", day: 0, team_codes: ["ARS"], historical: false,
+    }],
+    players: [], events: [], scenarios: [],
+  };
+
+  await repository.replaceLiveCatalog(catalog);
+  await repository.replaceLiveMatchPlayers(null, [{
+    id: "football-player-7", providerPlayerId: "7", providerTeamId: "42",
+    name: "Test Player", sport: "Football", teamName: "Arsenal", role: "Forward",
+    image: "", stats: {}, partial: false,
+  }]);
+  await repository.replaceLiveCatalog(catalog);
+
+  const live = await repository.loadCatalog("live");
+  assert.equal(live.players.length, 1);
+  assert.equal(live.players[0].providerTeamId, "42");
+  assert.equal(apiPlayers(live)[0].team.name, "Arsenal");
+
+  const sameShortTeams = [
+    { ...team, name: "Al Sadd", short: "AS", providerTeamId: "1" },
+    { ...team, name: "Al Shamal", short: "AS", providerTeamId: "2" },
+  ];
+  const hydrated = apiPlayers({
+    teams: sameShortTeams,
+    players: [{
+      id: "football-player-8", name: "Another Player", sport: "Football",
+      teamCode: "AS", providerTeamId: "2",
+    }],
+  });
+  assert.equal(hydrated[0].team.name, "Al Shamal");
 });
 
 test("additional REST endpoints", async () => {

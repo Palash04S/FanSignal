@@ -41,10 +41,24 @@ import {
   sports,
   DirectoryTeam,
   directorySearch,
+  teamDirectoryKey,
+  sameTeam,
   teamUrl,
 } from "./model";
 import { SignalItem } from "./Dashboard";
 const FormChart = lazy(() => import("./FormChart"));
+type RaceClassification = {
+  position: string | null;
+  driverId: string | null;
+  driver: string;
+  abbreviation: string;
+  team: string;
+  points: string | null;
+  pointsCalculated?: boolean;
+  wins: string | null;
+  laps: string | null;
+  time: string;
+};
 export function Head({
   title,
   sub,
@@ -155,25 +169,61 @@ export function MatchPage() {
   const [chatBusy, setChatBusy] = useState(false);
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [timelineError, setTimelineError] = useState("");
+  const [visitError, setVisitError] = useState("");
+  const [playersError, setPlayersError] = useState("");
+  const [raceResults, setRaceResults] = useState<{
+    rows: RaceClassification[];
+    error: string;
+    source: string;
+  } | null>(null);
   useEffect(() => {
     if (!m) return;
-    api("visits/" + m.id, "POST").catch(() => {});
-    if (m.sport === "Football" && d.mode === "Live") {
+    setVisitError("");
+    api("visits/" + m.id, "POST").catch((error) => {
+      setVisitError(String(error.message || "Could not save this visit for Catch Me Up."));
+    });
+    if ((m.sport === "Football" || m.sport === "Formula 1") && d.mode === "Live") {
       setTimelineLoading(true);
       setTimelineError("");
-      api<{ events: Event[]; stale?: boolean }>("matches/" + m.id + "/details")
+      setPlayersError("");
+      setRaceResults(null);
+      api<{
+        events: Event[];
+        detailsError?: string | null;
+        playerError?: string | null;
+        raceResults?: RaceClassification[];
+        raceResultsError?: string | null;
+        raceResultsSource?: string | null;
+      }>("matches/" + m.id + "/details")
         .then((result) => {
           setDetailEvents(result.events || []);
+          setTimelineError(result.detailsError || "");
+          setPlayersError(result.playerError || "");
+          if (m.sport === "Formula 1") {
+            setRaceResults({
+              rows: result.raceResults || [],
+              error: result.raceResultsError || "",
+              source: result.raceResultsSource || "",
+            });
+          }
           refresh().catch(() => {});
         })
-        .catch((error) => setTimelineError(String(error.message || "Provider details unavailable")))
+        .catch((error) => {
+          setTimelineError(String(error.message || "Provider details unavailable"));
+          setPlayersError(String(error.message || "Player details unavailable"));
+        })
         .finally(() => setTimelineLoading(false));
     } else {
       setDetailEvents(events);
+      setRaceResults(null);
+      setPlayersError("");
     }
   }, [id, d.mode]);
   if (!m) return <Missing />;
   const followed = d.profile.matches.includes(m.id);
+  const raceRows = raceResults?.rows || [];
+  const podiumRows = raceRows.slice(0, 3);
+  const hasCalculatedRacePoints = raceRows.some((row) => row.pointsCalculated);
   return (
     <>
       <Head title={teamNames(m)} sub={m.league + " · " + m.region} />
@@ -196,14 +246,7 @@ export function MatchPage() {
                   <Crest team={t} size={62} />
                   <h3>
                     {m.sport === "Formula 1" ? (
-                      <Link
-                        to={
-                          "/player/" +
-                          d.players.find((p) => p.name === t.name)?.id
-                        }
-                      >
-                        {t.name}
-                      </Link>
+                      t.name
                     ) : (
                       <Link to={teamUrl(t)}>{t.name}</Link>
                     )}
@@ -222,30 +265,112 @@ export function MatchPage() {
               </span>
             </div>
           </section>
-          <section className="panel block">
-            <h2>Match timeline</h2>
-            {timelineLoading ? (
-              <Empty text="Loading actual provider timeline…" />
-            ) : detailEvents.length ? (
-              [...detailEvents].sort((a, b) => a.offset - b.offset).map((e) => <SignalItem key={e.id} event={e} />)
-            ) : (
-              <Empty
-                text={
-                  m.status === "Upcoming"
-                    ? "The timeline starts at kick-off."
-                    : timelineError
-                      ? timelineError
-                      : d.mode === "Live"
-                        ? "No provider event breakdown is available for this fixture."
-                        : "No event breakdown is available for this demo fixture."
-                }
-              />
-            )}
-          </section>
+          {m.sport === "Formula 1" && (
+            <section className="panel block f1-results">
+              <div className="f1-results-heading">
+                <div>
+                  <span className="micro">FINAL CLASSIFICATION</span>
+                  <h2>Race results</h2>
+                </div>
+                {raceResults?.source && <small>Source · {raceResults.source}</small>}
+              </div>
+              {timelineLoading ? (
+                <Empty text="Loading official race classification…" />
+              ) : raceRows.length ? (
+                <>
+                  <p className="f1-results-count">{raceRows.length} classified drivers</p>
+                  <div className="f1-podium" aria-label="Race podium">
+                    {podiumRows.map((row, index) => {
+                      const position = Number(row.position) || index + 1;
+                      const playerId = row.driverId ? `f1-driver-${row.driverId}` : "";
+                      const hasProfile = d.players.some((player) => player.id === playerId);
+                      return (
+                        <article
+                          className={"f1-podium-card f1-podium-card--" + (position === 1 ? "winner" : position === 2 ? "second" : "third")}
+                          key={`${row.driverId || row.driver}-${index}`}
+                        >
+                          <span className="f1-podium-position">P{position}</span>
+                          <strong className="f1-podium-driver">
+                            {hasProfile ? <Link to={"/player/" + playerId}>{row.driver}</Link> : row.driver}
+                          </strong>
+                          <span className="f1-podium-team">{row.team || "Constructor unavailable"}</span>
+                          {row.points != null && (
+                            <span className="f1-podium-points">
+                              {row.points} pts{row.pointsCalculated ? "*" : ""}
+                            </span>
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                  <div className="f1-classification-wrap">
+                    <table className="f1-classification">
+                      <thead>
+                        <tr>
+                          <th scope="col">Pos</th>
+                          <th scope="col">Driver / constructor</th>
+                          <th scope="col">Points</th>
+                          <th scope="col">Race time</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {raceRows.map((row, index) => {
+                          const position = row.position || String(index + 1);
+                          const playerId = row.driverId ? `f1-driver-${row.driverId}` : "";
+                          const hasProfile = d.players.some((player) => player.id === playerId);
+                          return (
+                            <tr key={`${row.driverId || row.driver}-${index}`}>
+                              <td className="f1-classification-position">{position}</td>
+                              <td>
+                                {hasProfile ? <Link to={"/player/" + playerId}>{row.driver}</Link> : row.driver}
+                                <small>{row.team || "Constructor unavailable"}</small>
+                              </td>
+                              <td>{row.points ?? "—"}{row.pointsCalculated ? "*" : ""}</td>
+                              <td>{row.time || (row.laps ? `${row.laps} laps` : "—")}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  {hasCalculatedRacePoints && (
+                    <p className="f1-points-note">
+                      * Calculated using standard race points by finishing position; fastest-lap bonuses and shortened-race adjustments may differ.
+                    </p>
+                  )}
+                </>
+              ) : (
+                <Empty text={raceResults?.error || "No provider classification is available for this race."} />
+              )}
+            </section>
+          )}
+          {m.sport !== "Formula 1" && (
+            <section className="panel block">
+              <h2>Match timeline</h2>
+              {timelineLoading ? (
+                <Empty text="Loading actual provider timeline…" />
+              ) : detailEvents.length ? (
+                [...detailEvents].sort((a, b) => a.offset - b.offset).map((e) => <SignalItem key={e.id} event={e} />)
+              ) : (
+                <Empty
+                  text={
+                    m.status === "Upcoming"
+                      ? "The timeline starts at kick-off."
+                      : timelineError
+                        ? timelineError
+                        : d.mode === "Live"
+                          ? "No provider event breakdown is available for this fixture."
+                          : "No event breakdown is available for this demo fixture."
+                  }
+                />
+              )}
+            </section>
+          )}
         </div>
         <aside className="stack">
           <section className="panel block">
             <h2>Match actions</h2>
+            {visitError && <p role="alert">{visitError}</p>}
             <button
               className="action-row"
               onClick={() => toggle("matches", m.id)}
@@ -302,17 +427,19 @@ export function MatchPage() {
               {chatBusy ? "Analyzing…" : "Ask assistant"}
             </button>
           </section>
-          <section className="panel block">
-            <h2>Players to watch</h2>
-            {d.players
-              .filter((p) => m.teamCodes.includes(p.team.short))
-              .map((p) => (
-                <PlayerRow key={p.id} p={p} />
-              ))}
-            {!d.players.some((p) => m.teamCodes.includes(p.team.short)) && (
-              <p>Player coverage is unavailable for this fixture.</p>
-            )}
-          </section>
+          {m.sport !== "Formula 1" && (
+            <section className="panel block">
+              <h2>Players to watch</h2>
+              {d.players
+                .filter((p) => m.teams.some((team) => sameTeam(team, p.team)))
+                .map((p) => (
+                  <PlayerRow key={p.id} p={p} />
+                ))}
+              {!d.players.some((p) => m.teams.some((team) => sameTeam(team, p.team))) && (
+                <p>{playersError || "Player coverage is unavailable for this fixture."}</p>
+              )}
+            </section>
+          )}
         </aside>
       </div>
     </>
@@ -609,13 +736,18 @@ export function Recap() {
     [data, set] = useState<{
       events: Event[];
       visited: { at: string } | null;
+      aiRecap?: { text: string; source: string } | null;
     } | null>(null),
     [error, err] = useState("");
   useEffect(() => {
     let ok = true;
     set(null);
     err("");
-    api<{ events: Event[]; visited: { at: string } | null }>(
+    api<{
+      events: Event[];
+      visited: { at: string } | null;
+      aiRecap?: { text: string; source: string } | null;
+    }>(
       "recaps/" + id + "?scope=" + scope,
     )
       .then((r) => ok && set(r))
@@ -702,6 +834,13 @@ export function Recap() {
             )}
           </>
         )}
+        {data?.aiRecap && (
+          <div className="inset">
+            <span className="micro">MATCH SUMMARY</span>
+            <p>{data.aiRecap.text}</p>
+            <small>{data.aiRecap.source}</small>
+          </div>
+        )}
         <Link className="text-link" to={"/match/" + id}>
           Back to match
           <ArrowRight size={15} />
@@ -717,7 +856,7 @@ function PlayerRow({ p }: { p: Player }) {
       <div>
         <b>{p.name}</b>
         <small>
-          {p.role} · {p.team.short}
+          {p.role} · {p.country || p.team.name}
         </small>
       </div>
       <ChevronRight size={15} />
@@ -747,6 +886,9 @@ export function Players({ showTeams = false }: { showTeams?: boolean }) {
     sport = params.get("sport") || "All sports",
     favourites = params.has("favourites");
   const [limit, setLimit] = useState(18);
+  const [cricketSearchPlayers, setCricketSearchPlayers] = useState<Player[]>([]);
+  const [cricketSearchLoading, setCricketSearchLoading] = useState(false);
+  const [cricketSearchError, setCricketSearchError] = useState("");
   useEffect(() => setLimit(18), [query, sport, favourites, showTeams]);
   function filter(key: string, value: string) {
     const next = new URLSearchParams(params);
@@ -760,15 +902,61 @@ export function Players({ showTeams = false }: { showTeams?: boolean }) {
       (!favourites || d.profile.players.includes(p.id)) &&
       directorySearch(query, p.name, p.team.name, p.team.short, p.role),
   );
-  const teams = d.teams
+  const shouldSearchCricket =
+    !showTeams && (sport === "Cricket" || sport === "All sports") &&
+    d.mode === "Live" && query.trim().length >= 2;
+  useEffect(() => {
+    if (!shouldSearchCricket) {
+      setCricketSearchPlayers([]);
+      setCricketSearchError("");
+      setCricketSearchLoading(false);
+      return;
+    }
+    let active = true;
+    setCricketSearchLoading(true);
+    setCricketSearchError("");
+    const timer = setTimeout(() => {
+      api<{ players: Player[] }>("players/search?q=" + encodeURIComponent(query))
+        .then((result) => {
+          if (active) setCricketSearchPlayers(result.players);
+        })
+        .catch((error) => {
+          if (active) {
+            setCricketSearchPlayers([]);
+            setCricketSearchError((error as Error).message);
+          }
+        })
+        .finally(() => {
+          if (active) setCricketSearchLoading(false);
+        });
+    }, 400);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [shouldSearchCricket, query]);
+  const visiblePlayers = [
+    ...players,
+    ...cricketSearchPlayers.filter(
+      (player) =>
+        (!favourites || d.profile.players.includes(player.id)) &&
+        directorySearch(query, player.name, player.country || "", player.role),
+    ),
+  ].filter((player, index, list) => list.findIndex((other) => other.id === player.id) === index);
+  const filteredTeams = d.teams
     .filter(
       (t) =>
         (sport === "All sports" || t.sport === sport) &&
         (!favourites || d.profile.teams.includes(t.name)) &&
         directorySearch(query, t.name, t.short, t.competition),
-    )
-    .sort((a, b) => a.name.localeCompare(b.name));
-  const count = showTeams ? teams.length : players.length,
+    );
+  const uniqueTeams = new Map<string, DirectoryTeam>();
+  for (const team of filteredTeams) {
+    const key = teamDirectoryKey(team);
+    if (!uniqueTeams.has(key)) uniqueTeams.set(key, team);
+  }
+  const teams = [...uniqueTeams.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const count = showTeams ? teams.length : visiblePlayers.length,
     noun = showTeams ? "teams" : "players";
   return (
     <>
@@ -801,13 +989,13 @@ export function Players({ showTeams = false }: { showTeams?: boolean }) {
             aria-current={!showTeams ? "page" : undefined}
             to={{ pathname: "/players", search: params.toString() }}
           >
-            Players <span>{d.players.length}</span>
+            Players <span>{visiblePlayers.length}</span>
           </Link>
           <Link
             aria-current={showTeams ? "page" : undefined}
             to={{ pathname: "/players/teams", search: params.toString() }}
           >
-            Teams <span>{d.teams.length}</span>
+            Teams <span>{teams.length}</span>
           </Link>
         </div>
         <div className="toolbar">
@@ -842,14 +1030,12 @@ export function Players({ showTeams = false }: { showTeams?: boolean }) {
                 .slice(0, limit)
                 .map((t) => (
                   <TeamRow
-                    key={t.short}
+                    key={teamDirectoryKey(t)}
                     team={t}
-                    count={
-                      d.players.filter((p) => p.team.short === t.short).length
-                    }
+                    count={d.players.filter((p) => sameTeam(p.team, t)).length}
                   />
                 ))
-            : players
+            : visiblePlayers
                 .slice(0, limit)
                 .map((p) => <PlayerRow key={p.id} p={p} />)}
         </div>
@@ -861,7 +1047,25 @@ export function Players({ showTeams = false }: { showTeams?: boolean }) {
             Show more {noun} <ChevronDown size={14} />
           </button>
         )}
-        {!count && !showTeams && d.mode === "Live" ? (
+        {!count && showTeams && sport === "Formula 1" && d.mode === "Live" ? (
+          <div className="empty">
+            <Radio size={23} />
+            <p>{d.data.sources.f1?.playerError || "No Formula 1 driver or constructor data is available from the provider."}</p>
+          </div>
+        ) : !count && !showTeams &&
+          (sport === "Cricket" || (sport === "All sports" && query.trim().length >= 2)) &&
+          d.mode === "Live" ? (
+          <div className="empty">
+            <Radio size={23} />
+            <p>
+              {query.trim().length < 2
+                ? "Search by a cricket player's name to load their free CricAPI profile. Free player data does not include verified team squads."
+                : cricketSearchLoading
+                  ? "Searching CricAPI player profiles…"
+                  : cricketSearchError || "No player profiles matched that search."}
+            </p>
+          </div>
+        ) : !count && !showTeams && d.mode === "Live" ? (
           <div className="empty">
             <Radio size={23} />
             <p>No live player profiles have been loaded yet. Open a team page to load its available provider squad.</p>
@@ -880,14 +1084,21 @@ export function TeamPage() {
   const [squadLoading, setSquadLoading] = useState(false);
   const [squadError, setSquadError] = useState("");
   const team = d.teams.find(
-    (t) => t.short.toLowerCase() === code?.toLowerCase(),
+    (t) =>
+      teamDirectoryKey(t) === code?.toLowerCase() ||
+      t.short.toLowerCase() === code?.toLowerCase() ||
+      t.providerTeamId?.toLowerCase() === code?.toLowerCase(),
   );
   async function loadSquad() {
     if (!team) return;
     setSquadLoading(true);
     setSquadError("");
     try {
-      await api("teams/" + encodeURIComponent(team.short) + "/squad");
+      if (!team.providerTeamId) {
+        setSquadError("This team has no provider ID, so its live squad cannot be fetched.");
+        return;
+      }
+      await api("teams/" + encodeURIComponent(team.providerTeamId || team.short) + "/squad");
       await refresh();
     } catch (e) {
       setSquadError((e as Error).message);
@@ -896,14 +1107,21 @@ export function TeamPage() {
     }
   }
   useEffect(() => {
-    if (team && d.mode === "Live") {
+    if (team && team.sport === "Football" && team.providerTeamId && d.mode === "Live") {
       loadSquad();
     }
-  }, [team?.short, d.mode]);
+  }, [team?.providerTeamId, team?.short, team?.sport, d.mode]);
   if (!team) return <Missing />;
-  const squad = d.players.filter((p) => p.team.short === team.short);
+  const squad = d.players.filter((p) => sameTeam(p.team, team));
+  const unavailableSquadMessage = team.sport === "Cricket"
+    ? "Free CricAPI player data does not include verified team squads. Search by player name from the Players tab."
+    : team.sport === "Formula 1"
+      ? d.data.sources.f1?.playerError || "Driver roster data is not available for this constructor yet."
+      : !team.providerTeamId
+        ? "This team has no provider ID, so its live squad cannot be fetched."
+        : "No player roster has been loaded for this team yet.";
   const matches = d.matches
-    .filter((m) => m.teamCodes.includes(team.short))
+    .filter((m) => m.teams.some((matchTeam) => sameTeam(matchTeam, team)))
     .sort((a, b) => a.day - b.day);
   const favourite = d.profile.teams.includes(team.name);
   return (
@@ -937,9 +1155,9 @@ export function TeamPage() {
               <p>
                 {squadLoading
                   ? "Loading the provider squad…"
-                  : squadError || "No player roster has been loaded for this team yet."}
+                  : squadError || unavailableSquadMessage}
               </p>
-              {!squadLoading && (
+              {!squadLoading && team.sport === "Football" && team.providerTeamId && (
                 <button className="secondary" onClick={loadSquad}>Load squad</button>
               )}
             </div>
@@ -987,18 +1205,65 @@ export function PlayerPage() {
   const { d } = useData(),
     toggle = useToggle(),
     { id } = useParams();
-  const p = d.players.find((p) => p.id === id);
-  if (!p) return <Missing />;
+  const catalogPlayer = d.players.find((player) => player.id === id);
+  const [providerProfile, setProviderProfile] = useState<{ id: string; player: Player } | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileError, setProfileError] = useState("");
+  useEffect(() => {
+    const cricketProfile = Boolean(id?.startsWith("cricket-player-") && !catalogPlayer);
+    const footballProfile = Boolean(d.mode === "Live" && catalogPlayer?.sport === "Football");
+    if (!cricketProfile && !footballProfile) {
+      setProviderProfile(null);
+      setProfileError("");
+      setProfileLoading(false);
+      return;
+    }
+    let active = true;
+    setProviderProfile(null);
+    setProfileError("");
+    setProfileLoading(true);
+    const request: Promise<{ player: Player; profileError?: string | null }> = cricketProfile
+      ? api<{ player: Player; profileError?: string | null }>(
+          "players/cricket/" + encodeURIComponent(id!.slice("cricket-player-".length)),
+        )
+      : api<{ player: Player; profileError?: string | null }>("players/" + encodeURIComponent(id!));
+    request
+      .then((result) => {
+        if (active) {
+          setProviderProfile({ id: id!, player: result.player });
+          setProfileError(result.profileError || "");
+        }
+      })
+      .catch((error) => {
+        if (active) setProfileError((error as Error).message);
+      })
+      .finally(() => {
+        if (active) setProfileLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [id, catalogPlayer?.id, d.mode]);
+  const p = providerProfile && providerProfile.id === id ? providerProfile.player : catalogPlayer;
+  if (!p) {
+    if (profileLoading) {
+      return <section className="panel block"><p>Loading provider player profile…</p></section>;
+    }
+    if (profileError) return <section className="panel block" role="alert"><p>{profileError}</p></section>;
+    return <Missing />;
+  }
   const fav = d.profile.players.includes(p.id);
   const events = d.events.filter((e) => e.player === id);
-  const fixtures = d.matches.filter((m) => m.teamCodes.includes(p.team.short));
+  const fixtures = p.teamKnown === false ? [] : d.matches.filter((m) =>
+    m.teams.some((team) => sameTeam(team, p.team)),
+  );
   const stats = Object.entries(p.stats || {});
   const form = p.form || [];
   return (
     <>
       <Head
         title={p.name}
-        sub={p.role + " · " + p.team.name}
+        sub={p.role + " · " + (p.teamKnown === false ? p.country || "Team not supplied" : p.team.name)}
         to="/players"
         back="Players"
       />
@@ -1011,6 +1276,8 @@ export function PlayerPage() {
               : <Crest team={p.team} size={36} />}
           </div>
           <small>{d.mode === "Live" ? (p.partial ? "Partial provider profile · statistics may be incomplete" : "Provider performance") : "Latest demo performance"}</small>
+          {profileLoading && <p>Loading provider player details…</p>}
+          {profileError && <p className="auth-note" role="alert">{profileError}</p>}
           <div className="stat-grid">
             {stats.map(([k, v]) => (
               <div key={k}>
@@ -1042,19 +1309,28 @@ export function PlayerPage() {
           ) : <p>Recent form is not available from the current provider feed yet.</p>}
         </div>
         <aside className="stack">
-          <Link className="recap-link" to={teamUrl(p.team)}>
-            <Crest team={p.team} size={22} />
-            {p.team.name}
-            <ChevronRight size={15} />
-          </Link>
+          {p.teamKnown === false ? (
+            <p className="auth-note">
+              {p.country ? `Country: ${p.country}. ` : ""}
+              The free provider feed does not confirm this player's current team.
+            </p>
+          ) : (
+            <Link className="recap-link" to={teamUrl(p.team)}>
+              <Crest team={p.team} size={22} />
+              {p.team.name}
+              <ChevronRight size={15} />
+            </Link>
+          )}
           <button className="secondary" onClick={() => toggle("players", p.id)}>
             <Star size={16} fill={fav ? "currentColor" : "none"} />
             {fav ? "Favourited" : "Favourite player"}
           </button>
-          <Link className="secondary" to={"/compare/" + p.id}>
-            <Users size={16} />
-            Compare players
-          </Link>
+          {p.teamKnown !== false && (
+            <Link className="secondary" to={"/compare/" + p.id}>
+              <Users size={16} />
+              Compare players
+            </Link>
+          )}
           <section className="panel block">
             <h2>{events.length ? "Match impact" : "Related fixtures"}</h2>
             {events.map((e) => (

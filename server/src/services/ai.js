@@ -29,7 +29,7 @@ const CONTEXT_SYSTEM_PROMPT =
   "Write two concise sentences that directly answer the user's scenario or question. " +
   "Do not add scores, statistics, numbers or names that are not in the facts. Clearly treat hypothetical outcomes as uncertain.";
 
-export const RULE_SOURCE = "Rule-based insight · factual event unavailable";
+export const RULE_SOURCE = "Rule-based insight · match event context";
 
 export function chooseProvider(ai) {
   if (ai.provider === "openai" && ai.openaiKey) return "openai";
@@ -41,6 +41,9 @@ export function chooseProvider(ai) {
 function providerFailureMessage(provider, error) {
   const message = String(error?.message || error);
   const providerName = provider === "gemini" ? "Gemini" : provider === "openai" ? "OpenAI" : provider;
+  if (/API key not valid|API_KEY_INVALID|invalid API key/i.test(message)) {
+    return `${providerName} API key is invalid. Replace the configured key and restart the API.`;
+  }
   if (/HTTP (401|403)\b/i.test(message)) {
     return `${providerName} rejected its API credentials. Check the configured key and restart the API.`;
   }
@@ -71,6 +74,32 @@ function missingProviderMessage(ai) {
     return "Gemini is selected, but GEMINI_API_KEY is not loaded by the API server.";
   }
   return "No usable AI provider is configured. Set GEMINI_API_KEY and use AI_PROVIDER=gemini (or leave AI_PROVIDER empty), then restart the API.";
+}
+
+function ruleBasedEventText(event, match, dataMode) {
+  const storedExplanation = String(event.why || "").trim();
+  if (dataMode !== "live") return storedExplanation || "The event is part of the match timeline.";
+
+  const kind = String(event.kind || "Match event").toLowerCase();
+  const clock = event.clock ? ` at ${event.clock}` : "";
+  const sides = match.teams || [];
+  const scores = match.scores || [];
+  const score = sides.length >= 2 && scores.length >= 2
+    ? ` Current score: ${sides[0].name} ${scores[0]}–${scores[1]} ${sides[1].name}.`
+    : "";
+  const reasons = {
+    goal: "It changes the scoreline and the match state.",
+    penalty: "It creates a direct scoring opportunity and can change the scoreline.",
+    "yellow card": "The booked player must avoid another caution, which can affect how they defend.",
+    "red card": "The dismissal leaves the team with fewer players and changes the balance of the match.",
+    substitution: "A change in personnel can alter the team's approach and available options.",
+    "pit stop": "The stop can affect a driver's track position and race strategy.",
+  };
+  const reason = reasons[kind] || "It is a recorded development in the match.";
+  const providerNote = storedExplanation && storedExplanation.toLowerCase() !== kind
+    ? ` Provider note: ${storedExplanation}.`
+    : "";
+  return `${event.title || "A " + kind}${clock}: ${reason}${score}${providerNote}`;
 }
 
 export function eventFacts(event, match, player, dataMode) {
@@ -180,7 +209,14 @@ async function requestGemini(ai, model, factsJson, systemPrompt) {
     }),
     signal: AbortSignal.timeout(ai.timeoutMs),
   });
-  if (!response.ok) throw new Error("Gemini HTTP " + response.status + " for model " + model);
+  if (!response.ok) {
+    let detail = "";
+    try {
+      const body = await response.json();
+      detail = body?.error?.message || "";
+    } catch {}
+    throw new Error(`Gemini HTTP ${response.status} for model ${model}${detail ? `: ${detail}` : ""}`);
+  }
   const data = await response.json();
   const parts = data?.candidates?.[0]?.content?.parts || [];
   return parts.map((part) => part.text || "").join("");
@@ -233,7 +269,9 @@ export async function explainStructuredContext({
   const factsJson = JSON.stringify(facts);
   const fallback = { text: fallbackText, source: fallbackSource };
   if (!provider) {
-    return detailedErrors ? { ...fallback, text: missingProviderMessage(ai) } : fallback;
+    return detailedErrors
+      ? { ...fallback, source: `${fallbackSource} · ${missingProviderMessage(ai)}` }
+      : fallback;
   }
   let model = provider === "openai" ? ai.openaiModel : ai.geminiModel;
   let factsKey = createHash("sha256").update(provider + model + factsJson).digest("hex");
@@ -255,7 +293,7 @@ export async function explainStructuredContext({
         response: String(raw ?? "").slice(0, 700),
       });
       return detailedErrors
-        ? { ...fallback, text: `${provider} replied, but the answer failed validation. Try a specific question about the match facts.` }
+        ? { ...fallback, source: `${fallbackSource} · ${provider} answer failed fact validation.` }
         : fallback;
     }
     await repo.insertAiInteraction({
@@ -271,7 +309,7 @@ export async function explainStructuredContext({
       created_at: new Date(), ok: false, error: String(err?.message || err),
     }).catch(() => {});
     return detailedErrors
-      ? { ...fallback, text: providerFailureMessage(provider, err) }
+      ? { ...fallback, source: `${fallbackSource} · ${providerFailureMessage(provider, err)}` }
       : fallback;
   }
 }
@@ -280,8 +318,12 @@ export async function explainEvent({ repo, ai, userId, event, match, player, cal
   const facts = eventFacts(event, match, player, dataMode);
   const factsJson = JSON.stringify(facts);
   const provider = chooseProvider(ai);
-  const fallback = { text: event.why, source: RULE_SOURCE };
-  if (!provider) return fallback;
+  const fallback = { text: ruleBasedEventText(event, match, dataMode), source: RULE_SOURCE };
+  if (!provider) {
+    return ai.provider === "none"
+      ? fallback
+      : { ...fallback, source: `${RULE_SOURCE} · ${missingProviderMessage(ai)}` };
+  }
 
   const model = provider === "openai" ? ai.openaiModel : ai.geminiModel;
   const factsKey = createHash("sha256").update(provider + model + factsJson).digest("hex");
@@ -305,12 +347,12 @@ export async function explainEvent({ repo, ai, userId, event, match, player, cal
     const text = validateExplanation(raw, factsJson);
     if (!text) {
       await repo.insertAiInteraction({ ...log, ok: false, error: "failed_validation", response: String(raw ?? "") });
-      return fallback;
+      return { ...fallback, source: `${RULE_SOURCE} · AI answer failed fact validation.` };
     }
     await repo.insertAiInteraction({ ...log, ok: true, response: text });
     return { text, source };
   } catch (err) {
     await repo.insertAiInteraction({ ...log, ok: false, error: String(err?.message || err) }).catch(() => {});
-    return fallback;
+    return { ...fallback, source: `${RULE_SOURCE} · ${providerFailureMessage(provider, err)}` };
   }
 }

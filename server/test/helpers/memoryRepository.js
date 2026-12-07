@@ -28,18 +28,21 @@ export class MemoryRepository {
         name: player.name,
         sport: player.sport,
         teamCode: team?.short || player.teamName,
+        providerTeamId: player.providerTeamId,
+        teamName: player.teamName,
+        country: player.country || null,
         role: player.role,
         stats: player.stats,
         form: [],
         image: player.image,
-        partial: true,
+        partial: player.partial !== false,
         isDemo: false,
       };
       this.catalog.players = this.catalog.players.filter((p) => p.id !== normalized.id);
       this.catalog.players.push(normalized);
     }
   }
-  async replaceLiveMatchEvents(matchId, events) {
+  async replaceLiveMatchEvents(matchId, events, source = "API-Football") {
     if (!this.catalog.events) this.catalog.events = [];
     this.catalog.events = [...(this.catalog.events || []).filter((event) => event.match !== matchId), ...events.map((event) => ({
       id: event.id,
@@ -55,6 +58,7 @@ export class MemoryRepository {
       impact: event.impact,
       replayStep: 0,
       providerPayload: event.providerPayload || null,
+      dataSource: source,
       isDemo: false,
     }))];
   }
@@ -83,6 +87,13 @@ export class MemoryRepository {
       scenarios: this.catalog.scenarios || [],
     } : { teams: [], matches: [], players: [], events: [], scenarios: [] };
     const liveEvents = this.catalog?.events?.filter((event) => event.isDemo === false) || [];
+    const retainedPlayers = this.catalog?.players?.filter((player) =>
+      player.isDemo === false && !catalog.players.some((incoming) => incoming.sport === player.sport),
+    ) || [];
+    const livePlayers = [
+      ...retainedPlayers,
+      ...catalog.players.map((player) => ({ ...player, isDemo: false })),
+    ];
     this.catalog = {
       teams: catalog.teams,
       matches: catalog.matches.map((m) => ({
@@ -102,7 +113,7 @@ export class MemoryRepository {
         isLive: true,
         historical: m.historical,
       })),
-      players: [],
+      players: livePlayers,
       events: liveEvents,
       scenarios: [],
       _demo: existingDemo,
@@ -172,12 +183,16 @@ export class MemoryRepository {
   }
   async listVisits(id) {
     return Object.fromEntries(
-      this.visits.filter((v) => v.user === id).map((v) => [v.match, { replay: v.replay, at: v.at.toISOString() }]),
+      this.visits.filter((v) => v.user === id).map((v) => [v.match, {
+        replay: v.replay,
+        at: v.at.toISOString(),
+        eventIds: v.eventIds || [],
+      }]),
     );
   }
-  async upsertVisit(id, match, replay, at) {
+  async upsertVisit(id, match, replay, at, eventIds = []) {
     this.visits = this.visits.filter((v) => !(v.user === id && v.match === match));
-    this.visits.push({ user: id, match, replay, at });
+    this.visits.push({ user: id, match, replay, at, eventIds });
   }
   async clearVisits(id) {
     this.visits = this.visits.filter((v) => v.user !== id);

@@ -47,6 +47,7 @@ export const config = {
     apiF1Key: process.env.API_F1_KEY || process.env.API_FOOTBALL_KEY || "",
     cricApiKey: process.env.CRICAPI_KEY || "",
     sportmonksToken: process.env.SPORTMONKS_TOKEN || "",
+    footballSeason: Number(process.env.FOOTBALL_SEASON || new Date().getUTCFullYear()),
     f1Season: Number(process.env.F1_SEASON || 2024),
     cacheSeconds: Number(process.env.PROVIDER_CACHE_SECONDS || 900),
     timeoutMs: Number(process.env.PROVIDER_TIMEOUT_MS || 12000),
